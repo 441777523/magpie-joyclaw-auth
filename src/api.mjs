@@ -1,0 +1,154 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { join } from "node:path"
+import { CLIENT_UA, EXCHANGE_KEY_URL, USER_AMOUNT_URL, USER_INFO_URL } from "./constants.mjs"
+
+function readJsonSafe(filePath) {
+  try {
+    const raw = readFileSync(filePath, "utf8").replace(/^\uFEFF/u, "")
+    return JSON.parse(raw)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Cross-platform JoyClaw desktop client state directory candidates.
+ */
+export function joyclawStateDirCandidates() {
+  const list = []
+  if (process.env.JOYCLAW_STATE_DIR) {
+    list.push(process.env.JOYCLAW_STATE_DIR)
+  }
+  const home = homedir()
+  if (process.platform === "win32") {
+    const appData = process.env.APPDATA || join(home, "AppData", "Roaming")
+    list.push(join(appData, "JoyClaw", "state"))
+    list.push(join(appData, "joyclaw", "state"))
+  } else if (process.platform === "darwin") {
+    list.push(join(home, "Library", "Application Support", "JoyClaw", "state"))
+    list.push(join(home, "Library", "Application Support", "joyclaw", "state"))
+  } else {
+    const xdg = process.env.XDG_CONFIG_HOME || join(home, ".config")
+    list.push(join(xdg, "JoyClaw", "state"))
+    list.push(join(xdg, "joyclaw", "state"))
+  }
+  return [...new Set(list)]
+}
+
+/**
+ * Discover local JoyClaw desktop credentials (apiKey, ptKey, local models).
+ */
+export function discoverLocalJoyClaw() {
+  for (const stateDir of joyclawStateDirCandidates()) {
+    if (!existsSync(stateDir)) continue
+    const teamAuth = readJsonSafe(join(stateDir, "team-auth.json"))
+    const teamUser = readJsonSafe(join(stateDir, "team-user.json"))
+    const ptKey = String(teamAuth?.token || teamUser?.ptKey || "").trim()
+
+    let apiKey = ""
+    let models = []
+    const agentsDir = join(stateDir, "agents")
+    if (existsSync(agentsDir)) {
+      let agentNames = []
+      try {
+        agentNames = readdirSync(agentsDir)
+      } catch {
+        agentNames = []
+      }
+      for (const name of agentNames) {
+        const modelsJson = readJsonSafe(join(agentsDir, name, "agent", "models.json"))
+        const prov = modelsJson?.providers?.["custom-ai-api-jdcloud-com"]
+        if (prov?.apiKey) {
+          apiKey = String(prov.apiKey).trim()
+          if (Array.isArray(prov.models)) models = prov.models
+          break
+        }
+      }
+    }
+
+    if (apiKey || ptKey) {
+      return {
+        stateDir,
+        apiKey,
+        ptKey,
+        userId: String(teamUser?.userId || "").trim(),
+        realName: String(teamUser?.realName || "").trim(),
+        models,
+      }
+    }
+  }
+  return null
+}
+
+async function getJson(url, headers, fetcher = fetch) {
+  const res = await fetcher(url, {
+    method: "GET",
+    headers: {
+      accept: "application/json",
+      "user-agent": CLIENT_UA,
+      ...headers,
+    },
+    signal: AbortSignal.timeout(20_000),
+  })
+  const text = await res.text()
+  let json = null
+  try {
+    json = JSON.parse(text)
+  } catch {
+    json = null
+  }
+  return { status: res.status, json, text }
+}
+
+/**
+ * Fetch user identity (userId / realName) using ptKey.
+ */
+export async function fetchUserInfo(ptKey, fetcher = fetch) {
+  if (!ptKey) return null
+  const r = await getJson(USER_INFO_URL, { ptKey }, fetcher)
+  if (r.status === 401 || r.status === 403) {
+    throw Object.assign(new Error("ptKey 无效或已过期"), { status: r.status, signIn: "expired" })
+  }
+  if (r.json?.code === 0 && r.json?.data) return r.json.data
+  return null
+}
+
+/**
+ * Exchange ptKey for JoyClaw Bearer API Key.
+ */
+export async function exchangeApiKey(ptKey, fetcher = fetch) {
+  if (!ptKey) return null
+  const r = await getJson(EXCHANGE_KEY_URL, { "content-type": "application/json", ptKey }, fetcher)
+  if (r.status === 401 || r.status === 403) {
+    throw Object.assign(new Error("ptKey 无效或已过期，无法换取 API Key"), {
+      status: r.status,
+      signIn: "expired",
+    })
+  }
+  if (r.json?.code === 0 && r.json?.data) return String(r.json.data).trim()
+  throw new Error(r.json?.msg || `换取 JoyClaw API Key 失败（HTTP ${r.status}）`)
+}
+
+/**
+ * Fetch JoyClaw points balance via /api/saas/coupon/v1/getUserAmount?channelCode=JoyClaw.
+ * Requires both Authorization: Bearer <apiKey> and ptKey headers.
+ */
+export async function fetchUserAmount(apiKey, ptKey, fetcher = fetch) {
+  const r = await getJson(
+    USER_AMOUNT_URL,
+    {
+      authorization: `Bearer ${apiKey}`,
+      ptKey,
+    },
+    fetcher
+  )
+  if (r.status === 401) {
+    throw Object.assign(new Error("JoyClaw 登录态已失效，请重新登录"), {
+      status: 401,
+      signIn: "expired",
+    })
+  }
+  if (r.json?.code === 0 && r.json?.data) return r.json.data
+  throw new Error(r.json?.msg || `查询 JoyClaw 积分失败（HTTP ${r.status}）`)
+}
