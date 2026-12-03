@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, writeFileSync } from "node:fs"
-import { homedir, tmpdir } from "node:os"
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { execFileSync, spawn } from "node:child_process"
 import { fetchUserAmount, fetchUserInfo } from "./api.mjs"
@@ -74,6 +74,11 @@ export function findJoyClawExecutable() {
   return null
 }
 
+function isAutoLaunchEnabled() {
+  const v = String(process.env.JOYCLAW_AUTO_LAUNCH || "").trim().toLowerCase()
+  return v === "1" || v === "true" || v === "yes"
+}
+
 function instanceDirFor(credential, info) {
   const uid = String(info?.userId || credential.uid || "").trim()
   const safeTag = uid
@@ -82,17 +87,22 @@ function instanceDirFor(credential, info) {
   if (process.platform === "win32" && process.env.APPDATA) {
     return join(process.env.APPDATA, "JoyClaw", "instances", safeTag)
   }
-  return join(tmpdir(), "magpie-joyclaw-instances", safeTag)
+  if (process.platform === "darwin") {
+    return join(homedir(), "Library", "Application Support", "magpie-joyclaw-instances", safeTag)
+  }
+  const xdgData = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share")
+  return join(xdgData, "magpie-joyclaw-instances", safeTag)
 }
 
 function seedIsolatedAuth(dir, credential, info) {
   const stateDir = join(dir, "state")
-  mkdirSync(stateDir, { recursive: true })
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  mkdirSync(stateDir, { recursive: true, mode: 0o700 })
   const now = new Date().toISOString()
   writeFileSync(
     join(stateDir, "team-auth.json"),
     JSON.stringify({ token: credential.ptKey, source: "joycode-pt-key", updatedAt: now }, null, 2),
-    "utf8"
+    { encoding: "utf8", mode: 0o600 }
   )
   writeFileSync(
     join(stateDir, "team-user.json"),
@@ -107,8 +117,19 @@ function seedIsolatedAuth(dir, credential, info) {
       null,
       2
     ),
-    "utf8"
+    { encoding: "utf8", mode: 0o600 }
   )
+}
+
+function cleanupIsolatedAuth(dir) {
+  const stateDir = join(dir, "state")
+  for (const file of ["team-auth.json", "team-user.json"]) {
+    try {
+      rmSync(join(stateDir, file), { force: true })
+    } catch {
+      // ignore cleanup error
+    }
+  }
 }
 
 function runPsWithDir(dir, psBody) {
@@ -187,7 +208,15 @@ export async function runJoyClawCheckin(credential, { log = () => {}, waitSec = 
     return { outcome: "failed", message: "ptKey 无效，请重新登录该账号" }
   }
 
-  // ③ Find local JoyClaw desktop executable
+  // ③ Require explicit opt-in before launching the local JoyClaw desktop client in the background
+  if (!isAutoLaunchEnabled()) {
+    return {
+      outcome: "ineligible",
+      message: "当前未开启后台自动启动 JoyClaw 客户端：请手动打开 JoyClaw 领取今日积分，或设置环境变量 JOYCLAW_AUTO_LAUNCH=1 后启用自动签到",
+    }
+  }
+
+  // ④ Find local JoyClaw desktop executable
   const exe = findJoyClawExecutable()
   if (!exe) {
     return {
@@ -210,7 +239,7 @@ export async function runJoyClawCheckin(credential, { log = () => {}, waitSec = 
     }
 
     const dir = instanceDirFor(credential, info)
-    mkdirSync(dir, { recursive: true })
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
     killInstanceProcesses(dir)
     await sleep(1000)
     seedIsolatedAuth(dir, credential, info)
@@ -267,6 +296,8 @@ export async function runJoyClawCheckin(credential, { log = () => {}, waitSec = 
     } finally {
       if (hideTimer) clearInterval(hideTimer)
       killInstanceProcesses(dir, child.pid)
+      await sleep(500)
+      cleanupIsolatedAuth(dir)
     }
   })
 }
