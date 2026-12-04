@@ -3,13 +3,16 @@ export const PROVIDER_NAME = "JoyClaw"
 export const NPM = "@ai-sdk/openai-compatible"
 
 export const UPSTREAM_ORIGIN = "https://agentrs.jd.com"
+export const JOYCLAW_API_ORIGIN = "https://joyclaw-api.jd.com"
 export const API_URL = `${UPSTREAM_ORIGIN}/api/saas/openai-u/v1`
 export const USER_INFO_URL = `${UPSTREAM_ORIGIN}/api/saas/user/v1/userInfo`
 export const EXCHANGE_KEY_URL = `${UPSTREAM_ORIGIN}/api/saas/joyClaw-k/v1/getJoyClawUserApiKey`
 export const USER_AMOUNT_URL = `${UPSTREAM_ORIGIN}/api/saas/coupon/v1/getUserAmount?channelCode=JoyClaw`
+export const CLIENT_WAKEUP_URL = `${JOYCLAW_API_ORIGIN}/api/saas/joyclawbase/v1/report-client-wakeup`
 
 export const OPENAI_UA = "OpenAI/JS 6.26.0"
-export const CLIENT_UA = "JoyClaw/0.2.1"
+export const CLIENT_VERSION = "0.2.1"
+export const CLIENT_UA = `JoyClaw/${CLIENT_VERSION}`
 
 export const DAILY_GRANT_POINTS = 10000
 export const USAGE_CACHE_TTL_MS = 60_000

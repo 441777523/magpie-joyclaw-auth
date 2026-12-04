@@ -11,11 +11,17 @@ import {
 import { _pure } from "./src/pure.mjs"
 import { discoverLocalJoyClaw, exchangeApiKey, fetchUserAmount, fetchUserInfo } from "./src/api.mjs"
 import { joyclawFetch } from "./src/chat.mjs"
-import { findJoyClawExecutable, runJoyClawCheckin } from "./src/checkin.mjs"
+import { cleanupLegacyTempInstances, runJoyClawCheckin } from "./src/checkin.mjs"
 
-export const _internal = { _pure, discoverLocalJoyClaw, findJoyClawExecutable }
+export const _internal = { _pure, discoverLocalJoyClaw, cleanupLegacyTempInstances, runJoyClawCheckin }
+
+let legacyTempCleaned = false
 
 export const JoyClawAuthPlugin = async ({ client } = {}) => {
+  if (!legacyTempCleaned) {
+    legacyTempCleaned = true
+    cleanupLegacyTempInstances()
+  }
   const usageCache = new Map() // apiKey -> { at, value }
 
   const log = (message, level = "info") => {

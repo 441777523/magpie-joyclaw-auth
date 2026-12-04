@@ -1,9 +1,12 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { _internal, JoyClawAuthPlugin } from "../index.mjs"
 import { joyclawFetch } from "../src/chat.mjs"
 
-const { _pure } = _internal
+const { _pure, cleanupLegacyTempInstances, runJoyClawCheckin } = _internal
 
 test("staticModels exposes 4 verified JoyClaw models with accurate vision flags", () => {
   const models = _pure.staticModels()
@@ -121,4 +124,76 @@ test("plugin factory exports only one function and populates config.provider.joy
   assert.equal(cfg.provider.joyclaw.name, "JoyClaw")
   assert.equal(Object.keys(cfg.provider.joyclaw.models).length, 4)
   assert.equal(plugin.auth.methods.length, 3)
+})
+
+test("runJoyClawCheckin claims daily 10,000 points via pure HTTP report-client-wakeup", async () => {
+  const calls = []
+  let amountCalls = 0
+  const mockFetch = async (url, init = {}) => {
+    calls.push({ url, method: init.method || "GET", headers: init.headers, body: init.body })
+    if (String(url).includes("getUserAmount")) {
+      amountCalls++
+      const pts = amountCalls === 1 ? "0.00" : "10000.00"
+      return new Response(JSON.stringify({ code: 0, data: { availablePoints: pts } }), { status: 200 })
+    }
+    if (String(url).includes("userInfo")) {
+      return new Response(JSON.stringify({ code: 0, data: { userId: "u123", userName: "tester" } }), { status: 200 })
+    }
+    if (String(url).includes("report-client-wakeup")) {
+      return new Response(JSON.stringify({ code: 0, msg: "成功", data: 10000 }), { status: 200 })
+    }
+    throw new Error(`Unexpected URL: ${url}`)
+  }
+
+  const res = await runJoyClawCheckin(
+    { apiKey: "JoyClaw-test", ptKey: "ptk_abc", accountId: "主号" },
+    { fetcher: mockFetch }
+  )
+
+  assert.equal(res.outcome, "claimed")
+  assert.equal(res.credit, 10000)
+  const wakeupCall = calls.find((c) => String(c.url).includes("report-client-wakeup"))
+  assert.ok(wakeupCall)
+  assert.equal(wakeupCall.method, "POST")
+  assert.equal(wakeupCall.headers.authorization, "Bearer ptk_abc")
+  assert.equal(wakeupCall.headers.ptkey, "ptk_abc")
+  assert.equal(wakeupCall.headers["x-pin"], "u123")
+  const payload = JSON.parse(wakeupCall.body)
+  assert.equal(payload.triggerMoment, "daily_first_wakeup")
+  assert.match(payload.deviceNo, /^[0-9a-f]{64}$/)
+})
+
+test("runJoyClawCheckin returns done when daily points were already claimed and spent", async () => {
+  const mockFetch = async (url) => {
+    if (String(url).includes("getUserAmount")) {
+      return new Response(JSON.stringify({ code: 0, data: { availablePoints: "-12.50" } }), { status: 200 })
+    }
+    if (String(url).includes("userInfo")) {
+      return new Response(JSON.stringify({ code: 0, data: { userId: "u123" } }), { status: 200 })
+    }
+    if (String(url).includes("report-client-wakeup")) {
+      return new Response(JSON.stringify({ code: 0, msg: "成功", data: -1 }), { status: 200 })
+    }
+    throw new Error(`Unexpected URL: ${url}`)
+  }
+
+  const res = await runJoyClawCheckin(
+    { apiKey: "JoyClaw-test", ptKey: "ptk_abc" },
+    { fetcher: mockFetch }
+  )
+  assert.equal(res.outcome, "done")
+})
+
+test("cleanupLegacyTempInstances removes 0.1.0 temp directory idempotently", () => {
+  const sandbox = mkdtempSync(join(tmpdir(), "joyclaw-cleanup-test-"))
+  try {
+    const legacy = join(sandbox, "magpie-joyclaw-instances", "u123", "state")
+    mkdirSync(legacy, { recursive: true })
+    writeFileSync(join(legacy, "team-auth.json"), "{}", "utf8")
+    assert.equal(cleanupLegacyTempInstances(sandbox), true)
+    assert.equal(existsSync(join(sandbox, "magpie-joyclaw-instances")), false)
+    assert.equal(cleanupLegacyTempInstances(sandbox), false)
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true })
+  }
 })

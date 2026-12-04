@@ -1,7 +1,15 @@
+import { randomUUID } from "node:crypto"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { CLIENT_UA, EXCHANGE_KEY_URL, USER_AMOUNT_URL, USER_INFO_URL } from "./constants.mjs"
+import {
+  CLIENT_UA,
+  CLIENT_VERSION,
+  CLIENT_WAKEUP_URL,
+  EXCHANGE_KEY_URL,
+  USER_AMOUNT_URL,
+  USER_INFO_URL,
+} from "./constants.mjs"
 
 function readJsonSafe(filePath) {
   try {
@@ -151,4 +159,53 @@ export async function fetchUserAmount(apiKey, ptKey, fetcher = fetch) {
   }
   if (r.json?.code === 0 && r.json?.data) return r.json.data
   throw new Error(r.json?.msg || `查询 JoyClaw 积分失败（HTTP ${r.status}）`)
+}
+
+/**
+ * Trigger JoyClaw's daily first-wakeup check-in via pure HTTP.
+ * Endpoint: POST https://joyclaw-api.jd.com/api/saas/joyclawbase/v1/report-client-wakeup
+ * Returns { status, json, text } where json.data > 0 indicates granted daily points.
+ */
+export async function reportClientWakeup(
+  { ptKey, userId = "", userName = "", deviceNo = "", joyclawVersion = CLIENT_VERSION } = {},
+  fetcher = fetch
+) {
+  const pin = [userId, userName]
+    .map((v) => String(v ?? "").trim())
+    .find((v) => v && /^[\t\x20-\x7E\x80-\xFF]+$/.test(v))
+
+  const headers = {
+    "content-type": "application/json",
+    accept: "application/json",
+    "user-agent": CLIENT_UA,
+    authorization: `Bearer ${ptKey}`,
+    ptkey: ptKey,
+    "x-timestamp": String(Date.now()),
+    "x-nonce": randomUUID(),
+    ...(pin ? { "x-pin": pin } : {}),
+  }
+
+  const body = {
+    joyclawVersion,
+    triggerMoment: "daily_first_wakeup",
+    ...(deviceNo ? { deviceNo } : {}),
+  }
+
+  const res = await fetcher(CLIENT_WAKEUP_URL, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(30_000),
+  })
+  const text = await res.text()
+  let json = null
+  try {
+    json = JSON.parse(text)
+  } catch {
+    json = null
+  }
+  if (res.status === 401 || res.status === 403) {
+    throw Object.assign(new Error("ptKey 无效或已过期"), { status: res.status, signIn: "expired" })
+  }
+  return { status: res.status, json, text }
 }
