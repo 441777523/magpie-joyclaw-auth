@@ -17,7 +17,8 @@ export const _internal = { _pure, discoverLocalJoyClaw, cleanupLegacyTempInstanc
 
 let legacyTempCleaned = false
 
-export const JoyClawAuthPlugin = async ({ client } = {}) => {
+export const JoyClawAuthPlugin = async ({ client } = {}, options = {}) => {
+  const fetchImpl = typeof options?.fetchImpl === "function" ? options.fetchImpl : fetch
   if (!legacyTempCleaned) {
     legacyTempCleaned = true
     cleanupLegacyTempInstances()
@@ -45,7 +46,6 @@ export const JoyClawAuthPlugin = async ({ client } = {}) => {
             display: "未配置 ptKey（仅对话可用）",
           },
         ],
-        signIn: "kept",
       }
     }
 
@@ -55,7 +55,7 @@ export const JoyClawAuthPlugin = async ({ client } = {}) => {
 
     let value
     try {
-      const data = await fetchUserAmount(credential.apiKey, credential.ptKey)
+      const data = await fetchUserAmount(credential.apiKey, credential.ptKey, fetchImpl)
       const pts = _pure.num(data?.availablePoints, undefined)
       const windows = _pure.windowsOf(data)
       value = {
@@ -63,7 +63,6 @@ export const JoyClawAuthPlugin = async ({ client } = {}) => {
         plan: "JoyClaw",
         ...(pts !== undefined ? { balance: `${_pure.formatPoints(pts)} 积分` } : {}),
         windows,
-        signIn: "kept",
       }
     } catch (error) {
       value = {
@@ -96,94 +95,98 @@ export const JoyClawAuthPlugin = async ({ client } = {}) => {
 
       methods: [
         {
+          // One-click local JoyClaw desktop import:
+          // authorize() returns immediately with opened:true + callback() per Magpie's OAuth host contract.
           type: "oauth",
           label: "从本机 JoyClaw 客户端导入（推荐）",
-          prompts: [
-            {
-              type: "text",
-              key: "note",
-              message: "备注名（可选，留空自动读取账号昵称）",
-              placeholder: "例如 主号",
-              required: false,
-              validate: () => undefined,
-            },
-          ],
-          authorize: async (inputs) => {
-            const local = discoverLocalJoyClaw()
-            if (!local) {
-              return {
-                type: "failed",
-                error: "未检测到本机 JoyClaw 客户端登录态（请先打开 JoyClaw 登录，或改用下方粘贴方式）",
-              }
-            }
-
-            let apiKey = local.apiKey
-            const ptKey = local.ptKey
-            let userId = local.userId
-            let realName = local.realName
-
-            if (ptKey) {
-              try {
-                const info = await fetchUserInfo(ptKey)
-                if (info?.userId) userId = String(info.userId)
-                if (info?.realName) realName = String(info.realName)
-              } catch (e) {
-                log(`userInfo 查询跳过：${e?.message ?? e}`, "warn")
-              }
-              if (!apiKey) {
-                try {
-                  apiKey = (await exchangeApiKey(ptKey)) || ""
-                } catch (e) {
-                  return { type: "failed", error: String(e?.message ?? e) }
+          authorize: async () => ({
+            url: "",
+            instructions: "正在读取本机 JoyClaw 客户端登录态并导入（不会打开浏览器）",
+            method: "auto",
+            opened: true,
+            callback: async (_code, ctx) => {
+              const signal = ctx?.signal
+              const local = discoverLocalJoyClaw()
+              if (!local) {
+                return {
+                  type: "failed",
+                  error:
+                    "未检测到本机 JoyClaw 客户端登录态（请先打开 JoyClaw 登录，或改用下方粘贴 ptKey / API Key 方式）",
                 }
               }
-            }
 
-            if (!apiKey) {
-              return { type: "failed", error: "本机 JoyClaw 状态中未找到可用的 API Key" }
-            }
+              let apiKey = _pure.normalizeApiKey(local.apiKey)
+              const ptKey = _pure.normalizePtKey(local.ptKey)
+              let userId = local.userId
+              let realName = local.realName
 
-            const note = String(inputs?.note ?? "").trim()
-            const accountId = note || realName || userId || `JoyClaw ${apiKey.slice(-6)}`
-            return {
-              type: "success",
-              access: apiKey,
-              refresh: "",
-              expires: Date.now() + DEFAULT_EXPIRES_MS,
-              accountId,
-              uid: userId || undefined,
-              ptKey: ptKey || undefined,
-            }
-          },
+              if (ptKey) {
+                try {
+                  const info = await fetchUserInfo(ptKey, fetchImpl, { signal })
+                  if (info?.userId) userId = String(info.userId)
+                  if (info?.realName) realName = String(info.realName)
+                } catch (e) {
+                  if (signal?.aborted) return { type: "failed", error: "已取消登录" }
+                  log(`userInfo 查询跳过：${e?.message ?? e}`, "warn")
+                }
+                if (!apiKey) {
+                  try {
+                    apiKey = _pure.normalizeApiKey(await exchangeApiKey(ptKey, fetchImpl, { signal }))
+                  } catch (e) {
+                    return { type: "failed", error: String(e?.message ?? e) }
+                  }
+                }
+              }
+
+              if (!apiKey) {
+                return { type: "failed", error: "本机 JoyClaw 状态中未找到可用的 API Key" }
+              }
+
+              const accountId = realName || userId || `JoyClaw ${apiKey.slice(-6)}`
+              return {
+                type: "success",
+                access: apiKey,
+                refresh: "",
+                expires: Date.now() + DEFAULT_EXPIRES_MS,
+                accountId,
+                uid: userId || undefined,
+                ptKey: ptKey || undefined,
+              }
+            },
+          }),
         },
         {
-          type: "oauth",
-          label: "粘贴 ptKey 登录（自动换取 API Key，支持查积分）",
+          // Paste ptKey (or full pt_key=... cookie):
+          // type:"api" with a password prompt sets keyAsked=true in Magpie so only these prompts render.
+          type: "api",
+          label: "粘贴 ptKey 登录（自动换取 API Key，支持查积分与签到）",
           prompts: [
             {
               type: "password",
               key: "ptKey",
-              message: "JoyClaw / 京东 ptKey",
-              placeholder: "粘贴 ptKey（例如 app_open... 或 AAJ...）",
+              message: "JoyClaw / 京东 ptKey（支持直接粘贴 ptKey 或含 pt_key=... 的 Cookie）",
+              placeholder: "app_open... 或 pt_key=...;",
+              validate: (v) => (_pure.normalizePtKey(v) ? undefined : "请粘贴 ptKey"),
             },
             {
               type: "text",
               key: "note",
-              message: "备注名（可选）",
+              message: "备注名（可选，留空自动读取账号昵称）",
               placeholder: "例如 备用号 1",
               required: false,
               validate: () => undefined,
             },
           ],
-          authorize: async (inputs) => {
-            const ptKey = String(inputs?.ptKey ?? "").trim()
+          authorize: async (inputs, ctx) => {
+            const signal = ctx?.signal
+            const ptKey = _pure.normalizePtKey(inputs?.ptKey)
             if (!ptKey) return { type: "failed", error: "请粘贴 ptKey" }
 
             let info = null
             let apiKey = ""
             try {
-              info = await fetchUserInfo(ptKey)
-              apiKey = (await exchangeApiKey(ptKey)) || ""
+              info = await fetchUserInfo(ptKey, fetchImpl, { signal })
+              apiKey = _pure.normalizeApiKey(await exchangeApiKey(ptKey, fetchImpl, { signal }))
             } catch (e) {
               return { type: "failed", error: String(e?.message ?? e) }
             }
@@ -209,7 +212,8 @@ export const JoyClawAuthPlugin = async ({ client } = {}) => {
           },
         },
         {
-          type: "oauth",
+          // Direct API Key sign-in (optional ptKey for real-time points & daily check-in)
+          type: "api",
           label: "粘贴 JoyClaw API Key（免客户端）",
           prompts: [
             {
@@ -217,11 +221,12 @@ export const JoyClawAuthPlugin = async ({ client } = {}) => {
               key: "apiKey",
               message: "JoyClaw API Key（Bearer token）",
               placeholder: "JoyClaw-...",
+              validate: (v) => (_pure.normalizeApiKey(v) ? undefined : "请粘贴 JoyClaw API Key"),
             },
             {
               type: "password",
               key: "ptKey",
-              message: "ptKey（可选，填写后可在卡片显示实时积分）",
+              message: "ptKey（可选，填写后可查实时积分与每日签到）",
               placeholder: "留空也可正常对话",
               required: false,
               validate: () => undefined,
@@ -235,18 +240,17 @@ export const JoyClawAuthPlugin = async ({ client } = {}) => {
               validate: () => undefined,
             },
           ],
-          authorize: async (inputs) => {
-            const apiKey = String(inputs?.apiKey ?? "")
-              .trim()
-              .replace(/^Bearer\s+/i, "")
+          authorize: async (inputs, ctx) => {
+            const signal = ctx?.signal
+            const apiKey = _pure.normalizeApiKey(inputs?.apiKey)
             if (!apiKey) return { type: "failed", error: "请粘贴 JoyClaw API Key" }
 
-            const ptKey = String(inputs?.ptKey ?? "").trim()
+            const ptKey = _pure.normalizePtKey(inputs?.ptKey)
             let userId = ""
             let realName = ""
             if (ptKey) {
               try {
-                const info = await fetchUserInfo(ptKey)
+                const info = await fetchUserInfo(ptKey, fetchImpl, { signal })
                 if (info?.userId) userId = String(info.userId)
                 if (info?.realName) realName = String(info.realName)
               } catch {
@@ -269,10 +273,6 @@ export const JoyClawAuthPlugin = async ({ client } = {}) => {
           },
         },
       ],
-
-      async refresh() {
-        return undefined
-      },
 
       async loader(getAuth) {
         const auth = await getAuth()

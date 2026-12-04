@@ -12,15 +12,40 @@ function formatPoints(points) {
   return Number.isInteger(n) ? String(n) : n.toFixed(2)
 }
 
+function normalizeApiKey(raw) {
+  return String(raw ?? "")
+    .trim()
+    .replace(/^["']|["']$/g, "")
+    .replace(/^Bearer\s+/i, "")
+    .trim()
+}
+
+function normalizePtKey(raw) {
+  let s = String(raw ?? "")
+    .trim()
+    .replace(/^["']|["']$/g, "")
+    .replace(/^Bearer\s+/i, "")
+    .trim()
+  if (!s) return ""
+  const cookieMatch = s.match(/(?:^|[;\s])(?:pt_key|ptkey)\s*=\s*([^;\s"']+)/i)
+  if (cookieMatch?.[1]) {
+    s = cookieMatch[1].trim()
+  } else {
+    s = s.replace(/;+$/, "").trim()
+  }
+  return s
+}
+
 function credentialOf(auth) {
   if (!auth || typeof auth !== "object") return null
-  const apiKey = String(auth.access ?? auth.key ?? "").trim()
+  const md = auth.metadata && typeof auth.metadata === "object" ? auth.metadata : null
+  const apiKey = normalizeApiKey(auth.access ?? auth.key ?? md?.apiKey ?? "")
   if (!apiKey) return null
   return {
     apiKey,
-    ptKey: typeof auth.ptKey === "string" ? auth.ptKey.trim() : "",
-    accountId: typeof auth.accountId === "string" ? auth.accountId.trim() : "",
-    uid: typeof auth.uid === "string" ? auth.uid.trim() : "",
+    ptKey: normalizePtKey(auth.ptKey ?? md?.ptKey ?? ""),
+    accountId: String(auth.accountId ?? md?.accountId ?? "").trim(),
+    uid: String(auth.uid ?? md?.uid ?? "").trim(),
   }
 }
 
@@ -307,6 +332,8 @@ function isInsufficientPointsError(status, json, text = "") {
 export const _pure = {
   num,
   formatPoints,
+  normalizeApiKey,
+  normalizePtKey,
   credentialOf,
   modelShape,
   staticModels,

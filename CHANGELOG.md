@@ -1,0 +1,27 @@
+# Changelog
+
+All notable changes to **magpie-joyclaw-auth** are documented in this file.
+
+## [0.1.3] - 2026-12-05
+
+### Fixed
+- **Sign-in failure across all 3 auth methods (`joyclaw's sign-in gave nothing to finish it with`)**:
+  - Updated local JoyClaw desktop import (`methods[0]`) to conform to Magpie's OAuth host contract: `authorize()` now returns immediately (`opened: true`, `method: "auto"`, `url: ""`) without opening a browser or blocking on network I/O, and performs local credential discovery / key exchange inside `callback()`.
+  - Updated `ptKey` sign-in (`methods[1]`) and `API Key` sign-in (`methods[2]`) to `type: "api"` with password prompts (`keyAsked: true`) so Magpie renders the input form cleanly without triggering the OAuth browser flow or duplicate key fields.
+- **Removed no-op `auth.refresh()` stub**: Eliminated the stub returning `undefined` that caused Magpie's `keepsAlive` background renewal loop to treat accounts as failing renewal.
+- **Usage sign-in state recovery**: Omitted redundant `signIn: "kept"` on clean `usage()` responses so accounts recover cleanly after transient 401 errors.
+
+### Improved
+- **Broader local JoyClaw desktop state discovery**: `discoverLocalJoyClaw()` now also checks `joyteam.json` (`env.PT_KEY` and `models.providers["custom-ai-api-jdcloud-com"]`) and Windows `%LOCALAPPDATA%\JoyClaw\state` in addition to `team-auth.json`, `team-user.json`, and `agents/*/agent/models.json`.
+- **Flexible token parsing**: Added `normalizePtKey()` and `normalizeApiKey()` so pasted `pt_key=...;` cookie strings, `ptKey=...`, quotes, or `Bearer ...` prefixes are automatically parsed cleanly.
+- **Cancellation support**: Forwarded Magpie's abort `signal` into login API requests so cancelling a sign-in aborts in-flight HTTP calls promptly.
+
+## [0.1.2] - 2026-12-04
+- Switched daily 10,000-point check-in (`auth.checkin`) to pure HTTP (`POST /api/saas/joyclawbase/v1/report-client-wakeup`, `triggerMoment: "daily_first_wakeup"`) — works cross-platform without launching the JoyClaw desktop client.
+- Added one-time startup cleanup for legacy `0.1.0` temp instance folders (`magpie-joyclaw-instances`).
+
+## [0.1.1] - 2026-12-03
+- Made background JoyClaw desktop launch strictly opt-in (`JOYCLAW_AUTO_LAUNCH=1`), moved off-Windows isolated dirs to user data dirs with `0700`/`0600` permissions, and cleaned seeded auth files immediately after check-in.
+
+## [0.1.0] - 2026-12-03
+- Initial release: local JoyClaw import, `ptKey` exchange, API Key sign-in, real-time points card, SSE sanitization, and 4 verified JoyClaw chat models (`Kimi-K2.5`, `DeepSeek-V4-Flash`, `DeepSeek-V4-pro`, `JoyAI-1.3T`).

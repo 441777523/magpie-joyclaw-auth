@@ -124,6 +124,111 @@ test("plugin factory exports only one function and populates config.provider.joy
   assert.equal(cfg.provider.joyclaw.name, "JoyClaw")
   assert.equal(Object.keys(cfg.provider.joyclaw.models).length, 4)
   assert.equal(plugin.auth.methods.length, 3)
+  assert.equal(plugin.auth.methods[0].type, "oauth")
+  assert.equal(plugin.auth.methods[1].type, "api")
+  assert.equal(plugin.auth.methods[2].type, "api")
+  assert.equal(plugin.auth.refresh, undefined)
+})
+
+test("normalizePtKey and normalizeApiKey handle cookies, quotes, and Bearer prefixes", () => {
+  assert.equal(_pure.normalizePtKey("  app_open_abc123  "), "app_open_abc123")
+  assert.equal(_pure.normalizePtKey("pt_pin=jd_123; pt_key=app_open_xyz789; foo=bar"), "app_open_xyz789")
+  assert.equal(_pure.normalizePtKey('"ptKey=AAJ_test_456;"'), "AAJ_test_456")
+  assert.equal(_pure.normalizeApiKey("Bearer JoyClaw-key-001"), "JoyClaw-key-001")
+  assert.deepEqual(
+    _pure.credentialOf({ type: "api", key: "JoyClaw-k", metadata: { ptKey: "pt_key=p1;", accountId: "acc", uid: "u1" } }),
+    { apiKey: "JoyClaw-k", ptKey: "p1", accountId: "acc", uid: "u1" }
+  )
+})
+
+test("discoverLocalJoyClaw falls back to joyteam.json env.PT_KEY and models.providers", () => {
+  const sandbox = mkdtempSync(join(tmpdir(), "joyclaw-state-test-"))
+  const prev = process.env.JOYCLAW_STATE_DIR
+  try {
+    writeFileSync(
+      join(sandbox, "joyteam.json"),
+      JSON.stringify({
+        env: { PT_KEY: "app_open_from_joyteam" },
+        models: {
+          providers: {
+            "custom-ai-api-jdcloud-com": {
+              apiKey: "JoyClaw-from-joyteam",
+              models: [{ id: "Kimi-K2.5", contextWindow: 256000, maxTokens: 100000 }],
+            },
+          },
+        },
+      }),
+      "utf8"
+    )
+    process.env.JOYCLAW_STATE_DIR = sandbox
+    const found = _internal.discoverLocalJoyClaw()
+    assert.ok(found)
+    assert.equal(found.ptKey, "app_open_from_joyteam")
+    assert.equal(found.apiKey, "JoyClaw-from-joyteam")
+    assert.equal(found.models.length, 1)
+  } finally {
+    if (prev === undefined) delete process.env.JOYCLAW_STATE_DIR
+    else process.env.JOYCLAW_STATE_DIR = prev
+    rmSync(sandbox, { recursive: true, force: true })
+  }
+})
+
+test("all 3 auth methods match Magpie host contract (oauth callback & api keyAsked)", async () => {
+  const sandbox = mkdtempSync(join(tmpdir(), "joyclaw-auth-test-"))
+  const prev = process.env.JOYCLAW_STATE_DIR
+  try {
+    writeFileSync(join(sandbox, "team-auth.json"), JSON.stringify({ token: "app_open_local_1" }), "utf8")
+    writeFileSync(join(sandbox, "team-user.json"), JSON.stringify({ userId: "jd_u1", realName: "测试昵称" }), "utf8")
+    process.env.JOYCLAW_STATE_DIR = sandbox
+
+    const mockFetch = async (url) => {
+      if (String(url).includes("userInfo")) {
+        return new Response(JSON.stringify({ code: 0, data: { userId: "jd_u1", realName: "测试昵称" } }), { status: 200 })
+      }
+      if (String(url).includes("getJoyClawUserApiKey")) {
+        return new Response(JSON.stringify({ code: 0, data: "JoyClaw-exchanged-key" }), { status: 200 })
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    }
+
+    const plugin = await JoyClawAuthPlugin({}, { fetchImpl: mockFetch })
+
+    // Method 0: local import -> oauth returning { opened: true, method: "auto", callback } immediately
+    const m0 = plugin.auth.methods[0]
+    const start0 = await m0.authorize()
+    assert.equal(start0.opened, true)
+    assert.equal(start0.method, "auto")
+    assert.equal(typeof start0.callback, "function")
+    const res0 = await start0.callback()
+    assert.equal(res0.type, "success")
+    assert.equal(res0.access, "JoyClaw-exchanged-key")
+    assert.equal(res0.refresh, "")
+    assert.equal(res0.ptKey, "app_open_local_1")
+    assert.equal(res0.accountId, "测试昵称")
+    assert.equal(res0.uid, "jd_u1")
+
+    // Method 1: paste ptKey (cookie format) -> type:"api" with password prompt
+    const m1 = plugin.auth.methods[1]
+    assert.ok(m1.prompts.some((p) => p.type === "password"))
+    const res1 = await m1.authorize({ ptKey: "pt_key=app_open_cookie_2; pt_pin=abc", note: "小号A" })
+    assert.equal(res1.type, "success")
+    assert.equal(res1.access, "JoyClaw-exchanged-key")
+    assert.equal(res1.ptKey, "app_open_cookie_2")
+    assert.equal(res1.accountId, "小号A")
+
+    // Method 2: paste API Key directly -> type:"api" with password prompt
+    const m2 = plugin.auth.methods[2]
+    assert.ok(m2.prompts.some((p) => p.type === "password"))
+    const res2 = await m2.authorize({ apiKey: "Bearer JoyClaw-direct-999", ptKey: "", note: "" })
+    assert.equal(res2.type, "success")
+    assert.equal(res2.access, "JoyClaw-direct-999")
+    assert.equal(res2.ptKey, undefined)
+    assert.equal(res2.refresh, "")
+  } finally {
+    if (prev === undefined) delete process.env.JOYCLAW_STATE_DIR
+    else process.env.JOYCLAW_STATE_DIR = prev
+    rmSync(sandbox, { recursive: true, force: true })
+  }
 })
 
 test("runJoyClawCheckin claims daily 10,000 points via pure HTTP report-client-wakeup", async () => {

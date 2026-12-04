@@ -31,8 +31,11 @@ export function joyclawStateDirCandidates() {
   const home = homedir()
   if (process.platform === "win32") {
     const appData = process.env.APPDATA || join(home, "AppData", "Roaming")
+    const localAppData = process.env.LOCALAPPDATA || join(home, "AppData", "Local")
     list.push(join(appData, "JoyClaw", "state"))
     list.push(join(appData, "joyclaw", "state"))
+    list.push(join(localAppData, "JoyClaw", "state"))
+    list.push(join(localAppData, "joyclaw", "state"))
   } else if (process.platform === "darwin") {
     list.push(join(home, "Library", "Application Support", "JoyClaw", "state"))
     list.push(join(home, "Library", "Application Support", "joyclaw", "state"))
@@ -52,7 +55,10 @@ export function discoverLocalJoyClaw() {
     if (!existsSync(stateDir)) continue
     const teamAuth = readJsonSafe(join(stateDir, "team-auth.json"))
     const teamUser = readJsonSafe(join(stateDir, "team-user.json"))
-    const ptKey = String(teamAuth?.token || teamUser?.ptKey || "").trim()
+    const joyteam = readJsonSafe(join(stateDir, "joyteam.json"))
+    const ptKey = String(
+      teamAuth?.token || teamUser?.ptKey || joyteam?.env?.PT_KEY || joyteam?.env?.ptKey || ""
+    ).trim()
 
     let apiKey = ""
     let models = []
@@ -75,6 +81,16 @@ export function discoverLocalJoyClaw() {
       }
     }
 
+    if (!apiKey || models.length === 0) {
+      const rootProv = joyteam?.models?.providers?.["custom-ai-api-jdcloud-com"]
+      if (!apiKey && rootProv?.apiKey) {
+        apiKey = String(rootProv.apiKey).trim()
+      }
+      if (models.length === 0 && Array.isArray(rootProv?.models)) {
+        models = rootProv.models
+      }
+    }
+
     if (apiKey || ptKey) {
       return {
         stateDir,
@@ -89,7 +105,13 @@ export function discoverLocalJoyClaw() {
   return null
 }
 
-async function getJson(url, headers, fetcher = fetch) {
+function makeSignal(timeoutMs, callerSignal) {
+  const timer = AbortSignal.timeout(timeoutMs)
+  if (!callerSignal) return timer
+  return typeof AbortSignal.any === "function" ? AbortSignal.any([timer, callerSignal]) : callerSignal
+}
+
+async function getJson(url, headers, fetcher = fetch, signal) {
   const res = await fetcher(url, {
     method: "GET",
     headers: {
@@ -97,7 +119,7 @@ async function getJson(url, headers, fetcher = fetch) {
       "user-agent": CLIENT_UA,
       ...headers,
     },
-    signal: AbortSignal.timeout(20_000),
+    signal: makeSignal(20_000, signal),
   })
   const text = await res.text()
   let json = null
@@ -112,9 +134,9 @@ async function getJson(url, headers, fetcher = fetch) {
 /**
  * Fetch user identity (userId / realName) using ptKey.
  */
-export async function fetchUserInfo(ptKey, fetcher = fetch) {
+export async function fetchUserInfo(ptKey, fetcher = fetch, { signal } = {}) {
   if (!ptKey) return null
-  const r = await getJson(USER_INFO_URL, { ptKey }, fetcher)
+  const r = await getJson(USER_INFO_URL, { ptKey }, fetcher, signal)
   if (r.status === 401 || r.status === 403) {
     throw Object.assign(new Error("ptKey 无效或已过期"), { status: r.status, signIn: "expired" })
   }
@@ -125,9 +147,9 @@ export async function fetchUserInfo(ptKey, fetcher = fetch) {
 /**
  * Exchange ptKey for JoyClaw Bearer API Key.
  */
-export async function exchangeApiKey(ptKey, fetcher = fetch) {
+export async function exchangeApiKey(ptKey, fetcher = fetch, { signal } = {}) {
   if (!ptKey) return null
-  const r = await getJson(EXCHANGE_KEY_URL, { "content-type": "application/json", ptKey }, fetcher)
+  const r = await getJson(EXCHANGE_KEY_URL, { "content-type": "application/json", ptKey }, fetcher, signal)
   if (r.status === 401 || r.status === 403) {
     throw Object.assign(new Error("ptKey 无效或已过期，无法换取 API Key"), {
       status: r.status,
@@ -142,14 +164,15 @@ export async function exchangeApiKey(ptKey, fetcher = fetch) {
  * Fetch JoyClaw points balance via /api/saas/coupon/v1/getUserAmount?channelCode=JoyClaw.
  * Requires both Authorization: Bearer <apiKey> and ptKey headers.
  */
-export async function fetchUserAmount(apiKey, ptKey, fetcher = fetch) {
+export async function fetchUserAmount(apiKey, ptKey, fetcher = fetch, { signal } = {}) {
   const r = await getJson(
     USER_AMOUNT_URL,
     {
       authorization: `Bearer ${apiKey}`,
       ptKey,
     },
-    fetcher
+    fetcher,
+    signal
   )
   if (r.status === 401) {
     throw Object.assign(new Error("JoyClaw 登录态已失效，请重新登录"), {
