@@ -8,6 +8,7 @@
   "files": [
     "index.mjs",
     "src",
+    "assets",
     "registry-entry.json",
     "README.md",
     "CHANGELOG.md",
@@ -22,13 +23,24 @@
     "opencode-plugin",
     "opencode-auth",
     "joyclaw",
+    "joyai",
     "joyagent",
-    "jdcloud"
+    "jdcloud",
+    "deepseek",
+    "kimi",
+    "ai-gateway",
+    "llm-provider",
+    "daily-checkin",
+    "multi-account"
   ],
   "license": "AGPL-3.0-only",
+  "homepage": "https://github.com/441777523/magpie-joyclaw-auth#readme",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/441777523/magpie-joyclaw-auth.git"
+  },
+  "bugs": {
+    "url": "https://github.com/441777523/magpie-joyclaw-auth/issues"
   },
   "engines": {
     "node": ">=20.0.0"
