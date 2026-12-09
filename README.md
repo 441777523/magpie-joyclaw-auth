@@ -14,6 +14,7 @@
   <a href="https://www.npmjs.com/package/magpie-joyclaw-auth"><img src="https://img.shields.io/npm/v/magpie-joyclaw-auth?style=flat-square&logo=npm&label=npm%20Version&color=007ec6" alt="npm Version" /></a>
   <a href="https://github.com/441777523/magpie-joyclaw-auth/stargazers"><img src="https://img.shields.io/github/stars/441777523/magpie-joyclaw-auth?style=flat-square&logo=github&color=f59e0b" alt="GitHub Stars" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/441777523/magpie-joyclaw-auth?style=flat-square&color=16a34a" alt="License" /></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/441777523/magpie-joyclaw-auth"><img src="https://img.shields.io/ossf-scorecard/github.com/441777523/magpie-joyclaw-auth?style=flat-square&label=OpenSSF%20Scorecard" alt="OpenSSF Scorecard" /></a>
   <img src="https://img.shields.io/badge/Node.js-%3E%3D20-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 20" />
 </p>
 
