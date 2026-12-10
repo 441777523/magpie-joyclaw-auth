@@ -2,6 +2,13 @@
 
 All notable changes to **magpie-joyclaw-auth** are documented in this file.
 
+## [0.1.4] - 2026-12-10
+
+### Documentation & Community
+- Added full 1:1 aligned English documentation (`README_EN.md`) alongside Chinese `README.md` with cross-language navigation.
+- Added official QQ community group (`1103202551`) badges and Community & Support sections across Chinese and English READMEs.
+- Synced updated docs to npm (`0.1.4`).
+
 ## [0.1.3] - 2026-12-05
 
 ### Fixed

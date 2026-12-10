@@ -107,6 +107,7 @@ magpie plugin add /path/to/magpie-joyclaw-auth
 
 See [CHANGELOG.md](./CHANGELOG.md) for full details.
 
+- **v0.1.4**: Added full 1:1 aligned `README_EN.md`, cross-language navigation, QQ community group (`1103202551`), and synced npm package README.
 - **v0.1.3**: Fixed `joyclaw's sign-in gave nothing to finish it with` across all 3 sign-in methods (`oauth` instant `opened: true` + `callback()` for local import; `type: "api"` password forms for `ptKey` & `API Key`); added `joyteam.json` discovery and `pt_key=...;` Cookie parsing; removed no-op `refresh()` stub and forwarded abort signals.
 - **v0.1.2**: Upgraded daily 10,000-point check-in to pure HTTP (no desktop app required, works across Windows / macOS / Linux) and added automatic startup cleanup for legacy `0.1.0` temp directories.
 - **v0.1.1**: Moved isolated directories into private user data paths (`0700`/`0600`) with immediate post-check-in cleanup.
