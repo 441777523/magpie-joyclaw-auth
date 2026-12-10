@@ -1,0 +1,135 @@
+<div align="center">
+
+<img src="./assets/logo.svg" width="80" height="80" alt="Magpie JoyClaw Auth Logo" />
+
+# magpie-joyclaw-auth
+
+**Officially Listed on Magpie Community Plugin Store · Native JoyClaw (JD JoyAI) Chat Model Provider Plugin**
+
+*Pure-HTTP Daily 10,000-Point Auto Check-In · Kimi-K2.5 / DeepSeek-V4 / JoyAI-1.3T · 3 Sign-In Methods · Real-Time Points Card · Multi-Account Failover*
+
+<p>
+  <a href="https://github.com/magpie-community/plugins/pull/1945"><img src="https://img.shields.io/badge/Magpie%20Store-Official%20Listed-ff4d4f?style=flat-square" alt="Magpie Community Store" /></a>
+  <a href="https://www.npmjs.com/package/magpie-joyclaw-auth"><img src="https://img.shields.io/npm/dt/magpie-joyclaw-auth?style=flat-square&logo=npm&label=npm%20Downloads&color=cb3837" alt="npm Downloads" /></a>
+  <a href="https://www.npmjs.com/package/magpie-joyclaw-auth"><img src="https://img.shields.io/npm/v/magpie-joyclaw-auth?style=flat-square&logo=npm&label=npm%20Version&color=007ec6" alt="npm Version" /></a>
+  <a href="https://github.com/441777523/magpie-joyclaw-auth/stargazers"><img src="https://img.shields.io/github/stars/441777523/magpie-joyclaw-auth?style=flat-square&logo=github&color=f59e0b" alt="GitHub Stars" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/github/license/441777523/magpie-joyclaw-auth?style=flat-square&color=16a34a" alt="License" /></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/441777523/magpie-joyclaw-auth"><img src="https://img.shields.io/ossf-scorecard/github.com/441777523/magpie-joyclaw-auth?style=flat-square&label=OpenSSF%20Scorecard" alt="OpenSSF Scorecard" /></a>
+  <img src="https://img.shields.io/badge/Node.js-%3E%3D20-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 20" />
+  <a href="#community--support"><img src="https://img.shields.io/badge/QQ%20Group-1103202551-12B7F5?style=flat-square&logo=tencentqq&logoColor=white" alt="QQ Group 1103202551" /></a>
+</p>
+
+<p>
+  <a href="./README.md">中文文档</a> · <strong>English</strong> · <a href="#installation">Install</a> · <a href="#supported-models">Models</a> · <a href="#sign-in--daily-check-in">Usage</a> · <a href="#faq">FAQ</a> · <a href="./CHANGELOG.md">Changelog</a> · <a href="./SECURITY.md">Security</a>
+</p>
+
+</div>
+
+---
+
+> **Officially listed in the [Magpie](https://github.com/yetone/magpie) Community Plugin Store** ([`magpie-community/plugins` #1945](https://github.com/magpie-community/plugins/pull/1945)) — search **`JoyClaw`** inside Magpie to install in one click. Also compatible with the OpenCode provider plugin ecosystem.
+
+---
+
+## Key Features
+
+- **Pure-HTTP Daily 10,000-Point Auto Check-In (No Desktop App Needed, Cross-Platform)**
+  - Implements Magpie's native `auth.checkin` hook: checks whether today's daily points have already arrived, and if not, directly calls JoyClaw's official pure-HTTP wakeup endpoint (`POST https://joyclaw-api.jd.com/api/saas/joyclawbase/v1/report-client-wakeup` with `triggerMoment: "daily_first_wakeup"`) to claim 10,000 points.
+  - **No need to install or launch the JoyClaw desktop app** and zero environment variables required — runs natively on Windows, macOS, and Linux. Daily points are valid the same day and reset at 00:00 Beijing Time without accumulation.
+  - Automatically cleans up legacy `0.1.0` `magpie-joyclaw-instances` folders from the system temp directory on startup.
+- **3 Sign-In Methods (Fully Aligned With Magpie's Host Auth Contract)**
+  1. **One-Click Local JoyClaw Desktop Import (Recommended)**: Scans JoyClaw state folders across Windows / macOS / Linux (`team-auth.json`, `team-user.json`, `joyteam.json`, and `agents/*/agent/models.json`) and imports `apiKey` + `ptKey` directly without opening a browser.
+  2. **Sign In With `ptKey`**: No desktop client needed; paste a raw `ptKey` or a full `pt_key=...;` Cookie string to auto-extract and exchange for a `Bearer` API Key, unlocking both real-time points display and daily check-in.
+  3. **Sign In With JoyClaw API Key**: Pure API Key login (strips `Bearer ` prefix automatically; optionally provide `ptKey` to enable live points display and daily check-in).
+- **Real-Time Points Card & Multi-Account Failover**
+  - Queries `/api/saas/coupon/v1/getUserAmount?channelCode=JoyClaw` to display live `availablePoints`; accounts at `0` points are marked exhausted and sink to the bottom of routing.
+  - Upstream `403 / 1058` (insufficient points) is automatically mapped to `429 rate_limited`, triggering Magpie's automatic multi-account rotation and failover.
+- **Built-In Protocol Compatibility & SSE Sanitization**
+  - Automatically enforces `stream: true` upstream (reassembling standard OpenAI JSON when callers request non-streaming), repairs truncated SSE JSON frames, filters empty frames, and forwards abort signals cleanly.
+
+---
+
+## Supported Models
+
+Ships with 4 verified JoyClaw official chat models and automatically merges any extra models discovered in your local JoyClaw `models.json`:
+
+| Model ID | Context Window | Vision Multimodal | Notes |
+| :--- | :--- | :--- | :--- |
+| `Kimi-K2.5` | 256K | Supported | General chat, coding, reasoning & vision |
+| `DeepSeek-V4-Flash` | 1M | Supported | Ultra-long-context fast reasoning & vision |
+| `DeepSeek-V4-pro` | 1M | Text | Ultra-long-context deep reasoning & complex tasks |
+| `JoyAI-1.3T` | 320K | Text | JD's flagship large general-purpose chat model |
+
+---
+
+## Installation
+
+### Option 1: One-Click Install in Magpie Plugin Store (Recommended)
+
+Open **Magpie** → **Plugins** → search **`JoyClaw`** in the Community Store → click **Install**.
+
+### Option 2: Install via CLI from npm
+
+```bash
+magpie plugin add magpie-joyclaw-auth
+```
+
+### Option 3: Install from GitHub or Local Source
+
+```bash
+# From GitHub
+magpie plugin add github:441777523/magpie-joyclaw-auth
+
+# From a local checkout
+magpie plugin add /path/to/magpie-joyclaw-auth
+```
+
+---
+
+## Sign-In & Daily Check-In
+
+1. After installation, open **Magpie** → **Plugins** → **JoyClaw** → click **Sign In**.
+2. If you already signed into the JoyClaw desktop app on this machine, choose **Import from local JoyClaw client (Recommended)**; otherwise sign in via `ptKey` or API Key (you can add multiple accounts to build a rotation pool).
+3. After daily points reset, Magpie triggers check-in automatically on Beijing Time — or click **Check In Now** next to any account to claim today's 10,000 points.
+
+---
+
+## FAQ
+
+- **Stuck on "Complete sign-in in your browser" after upgrading in-place from `v0.1.2` to `v0.1.3` when entering `ptKey`?**
+  `v0.1.3` migrated `ptKey` and `API Key` sign-in from legacy `oauth` to standard `api` password forms, so Magpie's UI may still cache the old auth schema after an in-place upgrade. **Fully quit and restart Magpie** (or click refresh `↻` on the provider card); if your previously submitted `ptKey` was valid, the account usually appears right away after restart.
+- **Sign-in, `ptKey` exchange, or daily check-in times out or fails?**
+  JoyClaw's endpoints (`joyclaw-api.jd.com` / `agentrs.jd.com`) are hosted in mainland China, so routing them through an overseas proxy can trigger risk controls or timeouts. Switch the proxy mode under the JoyClaw provider card to **Direct** and retry.
+
+---
+
+## Changelog
+
+See [CHANGELOG.md](./CHANGELOG.md) for full details.
+
+- **v0.1.3**: Fixed `joyclaw's sign-in gave nothing to finish it with` across all 3 sign-in methods (`oauth` instant `opened: true` + `callback()` for local import; `type: "api"` password forms for `ptKey` & `API Key`); added `joyteam.json` discovery and `pt_key=...;` Cookie parsing; removed no-op `refresh()` stub and forwarded abort signals.
+- **v0.1.2**: Upgraded daily 10,000-point check-in to pure HTTP (no desktop app required, works across Windows / macOS / Linux) and added automatic startup cleanup for legacy `0.1.0` temp directories.
+- **v0.1.1**: Moved isolated directories into private user data paths (`0700`/`0600`) with immediate post-check-in cleanup.
+
+---
+
+## Development & Testing
+
+```bash
+npm test
+```
+
+---
+
+## Community & Support
+
+Have questions about installing plugins, configuring accounts, daily check-in, or feature ideas?
+
+- **QQ Community Group**: `1103202551` (setup Q&A, release announcements & feedback)
+- **Bug Reports & Feature Requests**: [GitHub Issues](https://github.com/441777523/magpie-joyclaw-auth/issues)
+
+---
+
+## License
+
+[GNU AGPL-3.0](./LICENSE) — free for personal and open-source use; any modified distribution or network/commercial service built on this software must disclose its source code under AGPL-3.0. For closed-source commercial licensing, please contact the author.
