@@ -89,8 +89,50 @@ magpie plugin add /path/to/magpie-joyclaw-auth
 ## Sign-In & Daily Check-In
 
 1. After installation, open **Magpie** → **Plugins** → **JoyClaw** → click **Sign In**.
-2. If you already signed into the JoyClaw desktop app on this machine, choose **Import from local JoyClaw client (Recommended)**; otherwise sign in via `ptKey` or API Key (you can add multiple accounts to build a rotation pool).
+2. If you already signed into the JoyClaw desktop app on this machine, choose **Import from local JoyClaw client (Recommended)**; otherwise sign in via `ptKey` / config file upload / API Key (you can add multiple accounts to build a rotation pool).
 3. After daily points reset, Magpie triggers check-in automatically on Beijing Time — or click **Check In Now** next to any account to claim today's 10,000 points.
+
+### Web Guide: Getting `ptKey` Without the Desktop App (Docker / Headless)
+
+> ⚠️ **Important**: Do **not** use `pt_key=app_open...` cookies from the JD shopping site (`jd.com`) — JoyClaw's backend rejects them (`账号未登录`). Use the **JoyAgent Profile** page below to get your 32-char hex `ptKey`.
+
+#### Option A: One-Line Browser Console Snippet (Easiest & Recommended)
+
+1. Open and sign into the JoyAgent points page in Chrome / Edge:
+   `https://joyagent.jd.com/profile?tab=pointPackage&channelCode=JoyClaw`
+2. Press **`F12`** (or **`Cmd + Option + I`** on macOS) and switch to the **Console** tab.
+3. Paste and run the snippet below (if Chrome asks for `allow pasting`, type `allow pasting` first):
+
+```javascript
+fetch("https://agentrs.jd.com/api/saas/user/v1/userInfo", {
+  credentials: "include",
+  headers: { accept: "application/json" },
+})
+  .then((r) => r.json())
+  .then((d) => {
+    const ptKey = d?.data?.ptKey;
+    if (!ptKey) return console.error("Not signed in or failed:", d);
+    console.log("✅ Your 32-char JoyClaw ptKey:", ptKey);
+    if (typeof copy === "function") {
+      copy(ptKey);
+      console.log("📋 Copied to clipboard!");
+    }
+  });
+```
+
+4. Paste the 32-char `ptKey` into **Sign In With `ptKey` or Config File Upload** — the plugin will automatically exchange it for a `JoyClaw-...` API Key and enable live points & daily check-in.
+
+#### Option B: DevTools Network Tab
+
+1. Press **`F12`** → **Network** → filter by **Fetch/XHR**, then open/refresh `https://joyagent.jd.com/profile?tab=pointPackage&channelCode=JoyClaw`.
+2. Filter for **`userInfo`**, click `https://agentrs.jd.com/api/saas/user/v1/userInfo`, and open the **Response / Preview** tab.
+3. Copy **`data.ptKey`** (32-char hex string).
+
+#### Option C: Upload Desktop Config File (macOS/Windows Host + Docker Gateway)
+
+- **macOS**: `~/Library/Application Support/JoyClaw/state/`
+- **Windows**: `%APPDATA%\JoyClaw\state\`
+- Upload **`team-auth.json`** or **`joyteam.json`** directly in the sign-in dialog (`v0.1.5+` parses it automatically).
 
 ---
 

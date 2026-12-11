@@ -89,8 +89,51 @@ magpie plugin add /path/to/magpie-joyclaw-auth
 ## 登录与使用
 
 1. 安装后打开 Magpie → **插件** → 找到 **JoyClaw**，点击 **登录**。
-2. 若本机已登录 JoyClaw 桌面客户端，直接选择 **「从本机 JoyClaw 客户端导入（推荐）」**；也可通过 `ptKey` 或 API Key 重复登录多个账号组成号池。
+2. 若本机已登录 JoyClaw 桌面客户端，直接选择 **「从本机 JoyClaw 客户端导入（推荐）」**；也可通过 `ptKey` / 上传配置文件 / API Key 重复登录多个账号组成号池。
 3. 每日积分清零后，Magpie 会按北京时间自动触发签到（或点击账号旁的 **「立即签到」** 领取当天 10,000 积分）。
+
+### 网页端免客户端获取 `ptKey` 教程（适用 Docker / 服务器 / 无桌面端环境）
+
+> ⚠️ **注意**：不要在京东购物主站（`jd.com`）抓 `pt_key=app_open...` Cookie，JoyClaw 后端不认该 Cookie（会报 `账号未登录`）。请按下面步骤从 **JoyAgent 个人中心页**获取 32 位十六进制 `ptKey`。
+
+#### 方法 A：浏览器控制台一行命令提取（最稳、推荐）
+
+1. 用 Chrome / Edge 打开并登录 JoyAgent 积分页：
+   `https://joyagent.jd.com/profile?tab=pointPackage&channelCode=JoyClaw`
+2. 按 **`F12`**（macOS 按 **`Cmd + Option + I`**）打开开发者工具，切换到 **Console（控制台）** 标签页。
+3. 粘贴以下整段代码并按回车（若浏览器提示 `allow pasting`，先输入 `allow pasting` 回车再粘贴）：
+
+```javascript
+fetch("https://agentrs.jd.com/api/saas/user/v1/userInfo", {
+  credentials: "include",
+  headers: { accept: "application/json" },
+})
+  .then((r) => r.json())
+  .then((d) => {
+    const ptKey = d?.data?.ptKey;
+    if (!ptKey) return console.error("未登录或获取失败：", d);
+    console.log("✅ 你的 JoyClaw ptKey（32位）：", ptKey);
+    if (typeof copy === "function") {
+      copy(ptKey);
+      console.log("📋 已自动复制到剪贴板！");
+    }
+  });
+```
+
+4. 控制台输出 32 位十六进制 `ptKey`（并已自动复制到剪贴板）后，回到插件选择 **「粘贴 ptKey / 上传配置文件登录」**，直接粘贴即可自动换取 `JoyClaw-...` API Key、显示实时积分并支持每日签到。
+
+#### 方法 B：Network（网络）面板抓包
+
+1. 先按 **`F12`** 打开开发者工具 → 切换到 **Network（网络）** → 勾选 **Preserve log（保留日志）** → 点击 **Fetch/XHR** 过滤。
+2. 浏览器访问并刷新 `https://joyagent.jd.com/profile?tab=pointPackage&channelCode=JoyClaw`。
+3. 在筛选框输入 **`userInfo`**，点击命中的 `https://agentrs.jd.com/api/saas/user/v1/userInfo` 请求。
+4. 切换到右侧 **Response（响应）** 或 **Preview（预览）**，展开 `data` 节点，复制 **`data.ptKey`**（32 位十六进制字符串）即可。
+
+#### 方法 C：直接上传桌面端配置文件（适合本机装了 JoyClaw、但 Magpie 在 Docker 里）
+
+- **macOS**：打开访达按 `Cmd + Shift + G` 前往 `~/Library/Application Support/JoyClaw/state/`
+- **Windows**：文件资源管理器地址栏输入 `%APPDATA%\JoyClaw\state\`
+- 在插件登录框直接点击 **上传文件**，选中 **`team-auth.json`** 或 **`joyteam.json`**（`v0.1.5+` 自动解析 JSON，无需手动复制字段）。
 
 ---
 
