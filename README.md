@@ -39,8 +39,8 @@
   - 启动时会自动清理 `0.1.0` 遗留在系统临时目录下的 `magpie-joyclaw-instances` 文件夹。
 - **三种登录方式（已完整适配 Magpie 宿主登录契约）**
   1. **从本机 JoyClaw 客户端导入（推荐，一键导入）**：跨平台自动扫描 Windows / macOS / Linux 的 JoyClaw 状态目录（兼容 `team-auth.json`、`team-user.json`、`joyteam.json` 及 `agents/*/agent/models.json`），不打开浏览器直接导入 `apiKey` 与 `ptKey`。
-  2. **粘贴 `ptKey` 登录**：无需装客户端，支持裸 `ptKey` 或整段 `pt_key=...;` Cookie 自动提取并换取 `Bearer` API Key，支持实时查积分与每日签到。
-  3. **粘贴 JoyClaw API Key**：纯 API Key 接入（自动剥离 `Bearer ` 前缀；可选填 `ptKey` 以显示实时积分与开启签到）。
+  2. **粘贴 `ptKey` / 上传配置文件登录**：支持直接上传或粘贴 JoyClaw 客户端状态文件（`team-auth.json`、`team-user.json`、`joyteam.json`、`models.json`）或其中的 32 位十六进制 `ptKey`，自动换取 `Bearer` API Key，支持实时查积分与每日签到；同时支持 Magpie 原生「从文件导入账号」。
+  3. **粘贴 JoyClaw API Key**：纯 API Key（`JoyClaw-...`）接入（自动剥离 `Bearer ` 前缀；若误填 32 位 `ptKey` 会自动换取真正的 API Key；可选填 `ptKey` 以显示实时积分与开启签到）。
 - **实时积分卡片与多号自动切换**
   - 通过 `/api/saas/coupon/v1/getUserAmount?channelCode=JoyClaw` 展示实时 `availablePoints`；积分为 0 时自动标记满额沉底。
   - 上游 `403 / 1058`（积分不足）自动映射为 `429 rate_limited`，触发 Magpie 多账号自动切换与故障转移。
@@ -96,6 +96,14 @@ magpie plugin add /path/to/magpie-joyclaw-auth
 
 ## 常见问题（FAQ）
 
+- **JoyClaw 的 `ptKey` 和 `JoyClaw-...` API Key 在哪儿获取？能不能用京东网页端 Cookie？**
+  - **不能使用**京东购物网页端抓到的 `app_open...` / `AAJ...` Cookie（接口会返回「账号未登录」）。
+  - 请先用 JoyClaw 桌面客户端登录一次，凭证保存在客户端状态目录：
+    - **macOS**：`~/Library/Application Support/JoyClaw/state/`
+    - **Windows**：`%APPDATA%\JoyClaw\state\`
+    - **Linux**：`~/.config/JoyClaw/state/`
+  - 该目录下的 `team-auth.json`（`token` 字段，32 位十六进制）即为 `ptKey`；`joyteam.json` 或 `agents/*/agent/models.json` 中的 `providers["custom-ai-api-jdcloud-com"].apiKey`（`JoyClaw-...`）即为 API Key。
+  - 在 `v0.1.5+` 中，**无需手动复制字段**，直接在登录框上传或粘贴上述任意 JSON 配置文件即可自动解析并换取 API Key。
 - **从 `v0.1.2` 原地升级到 `v0.1.3` 后，输入 `ptKey` 卡在「请在浏览器中完成登录」怎么办？**
   `v0.1.3` 将 `ptKey` 与 `API Key` 登录方式由旧版 `oauth` 切换为标准 `api` 密码表单，原地升级后 Magpie 前端可能仍缓存着旧登录类型定义。请**完全退出并重启一次 Magpie**（或在供应商页点刷新 `↻`）即可恢复正常；若之前提交的 `ptKey` 有效，重启后账号通常会直接出现在列表中。
 - **点击登录、换取 `ptKey` 或签到超时/失败怎么办？**
@@ -107,6 +115,7 @@ magpie plugin add /path/to/magpie-joyclaw-auth
 
 完整记录见 [CHANGELOG.md](./CHANGELOG.md)。
 
+- **v0.1.5**：支持直接上传/粘贴 macOS & Windows 端 JoyClaw 配置文件（`team-auth.json`、`team-user.json`、`joyteam.json`、`models.json`）并新增 Magpie 原生 `auth.import` 文件导入；修复业务 `HTTP 200 / code: 401` 过期识别；拦截京东购物网页端 `app_open...` Cookie 并给出清晰指引；API Key 方式误填 32 位 `ptKey` 时自动换取真实 API Key，避免静默入库不可用凭证。
 - **v0.1.4**：新增完整 1:1 对齐英文文档 `README_EN.md` 与中英互链，新增官方 QQ 交流群（`1103202551`）并同步更新 npm 简介页。
 - **v0.1.3**：修复所有 3 种登录方式在 Magpie 中报错 `joyclaw's sign-in gave nothing to finish it with` 的宿主协议不兼容问题（本机导入改为标准 `oauth` 立即返回 `opened: true` + `callback()`，粘贴 `ptKey` / `API Key` 改为 `type: "api"` 密码表单）；补充扫描 `joyteam.json`（`env.PT_KEY` 与 `models.providers`）、支持粘贴 `pt_key=...;` Cookie 自动提取，移除无效 `refresh()` 存根并透传取消信号。
 - **v0.1.2**：每日 10,000 积分签到升级为纯 HTTP 接口（免启动桌面客户端、全平台可用），启动时自动清理 `0.1.0` 遗留临时目录。

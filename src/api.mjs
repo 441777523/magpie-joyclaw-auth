@@ -10,6 +10,22 @@ import {
   USER_AMOUNT_URL,
   USER_INFO_URL,
 } from "./constants.mjs"
+import { _pure } from "./pure.mjs"
+
+function isAuthExpired(r) {
+  return r.status === 401 || r.status === 403 || r.json?.code === 401 || r.json?.code === 403
+}
+
+function isSafeHeaderValue(val) {
+  return typeof val === "string" && val.length > 0 && /^[\t\x20-\x7E]+$/.test(val)
+}
+
+function ptKeyExpiredError(ptKey, status = 401) {
+  const msg = _pure.looksLikeJdWebPtKey(ptKey)
+    ? "该 ptKey 无效（账号未登录）：京东购物网页端抓到的 app_open.../AAJ... Cookie 不能用于 JoyClaw，请改用 JoyClaw 客户端状态目录中的 32 位十六进制 ptKey，或直接上传 team-auth.json / team-user.json / joyteam.json"
+    : "ptKey 无效或已过期（账号未登录），请从 JoyClaw 客户端重新获取 32 位 ptKey 或直接上传 team-auth.json / joyteam.json"
+  return Object.assign(new Error(msg), { status, signIn: "expired" })
+}
 
 function readJsonSafe(filePath) {
   try {
@@ -136,9 +152,15 @@ async function getJson(url, headers, fetcher = fetch, signal) {
  */
 export async function fetchUserInfo(ptKey, fetcher = fetch, { signal } = {}) {
   if (!ptKey) return null
+  if (!isSafeHeaderValue(ptKey)) {
+    throw Object.assign(
+      new Error("ptKey 格式无效（含换行或非法字符），请粘贴 32 位 ptKey 或上传有效的 JSON 配置文件"),
+      { status: 400 }
+    )
+  }
   const r = await getJson(USER_INFO_URL, { ptKey }, fetcher, signal)
-  if (r.status === 401 || r.status === 403) {
-    throw Object.assign(new Error("ptKey 无效或已过期"), { status: r.status, signIn: "expired" })
+  if (isAuthExpired(r)) {
+    throw ptKeyExpiredError(ptKey, r.status === 200 ? 401 : r.status)
   }
   if (r.json?.code === 0 && r.json?.data) return r.json.data
   return null
@@ -149,12 +171,15 @@ export async function fetchUserInfo(ptKey, fetcher = fetch, { signal } = {}) {
  */
 export async function exchangeApiKey(ptKey, fetcher = fetch, { signal } = {}) {
   if (!ptKey) return null
+  if (!isSafeHeaderValue(ptKey)) {
+    throw Object.assign(
+      new Error("ptKey 格式无效（含换行或非法字符），请粘贴 32 位 ptKey 或上传有效的 JSON 配置文件"),
+      { status: 400 }
+    )
+  }
   const r = await getJson(EXCHANGE_KEY_URL, { "content-type": "application/json", ptKey }, fetcher, signal)
-  if (r.status === 401 || r.status === 403) {
-    throw Object.assign(new Error("ptKey 无效或已过期，无法换取 API Key"), {
-      status: r.status,
-      signIn: "expired",
-    })
+  if (isAuthExpired(r)) {
+    throw ptKeyExpiredError(ptKey, r.status === 200 ? 401 : r.status)
   }
   if (r.json?.code === 0 && r.json?.data) return String(r.json.data).trim()
   throw new Error(r.json?.msg || `换取 JoyClaw API Key 失败（HTTP ${r.status}）`)
@@ -165,6 +190,12 @@ export async function exchangeApiKey(ptKey, fetcher = fetch, { signal } = {}) {
  * Requires both Authorization: Bearer <apiKey> and ptKey headers.
  */
 export async function fetchUserAmount(apiKey, ptKey, fetcher = fetch, { signal } = {}) {
+  if (!isSafeHeaderValue(apiKey) || !isSafeHeaderValue(ptKey)) {
+    throw Object.assign(new Error("JoyClaw 凭证格式无效，请重新登录"), {
+      status: 401,
+      signIn: "expired",
+    })
+  }
   const r = await getJson(
     USER_AMOUNT_URL,
     {
@@ -174,9 +205,9 @@ export async function fetchUserAmount(apiKey, ptKey, fetcher = fetch, { signal }
     fetcher,
     signal
   )
-  if (r.status === 401) {
+  if (isAuthExpired(r)) {
     throw Object.assign(new Error("JoyClaw 登录态已失效，请重新登录"), {
-      status: 401,
+      status: r.status === 200 ? 401 : r.status,
       signIn: "expired",
     })
   }
@@ -227,8 +258,8 @@ export async function reportClientWakeup(
   } catch {
     json = null
   }
-  if (res.status === 401 || res.status === 403) {
-    throw Object.assign(new Error("ptKey 无效或已过期"), { status: res.status, signIn: "expired" })
+  if (res.status === 401 || res.status === 403 || json?.code === 401 || json?.code === 403) {
+    throw ptKeyExpiredError(ptKey, res.status === 200 ? 401 : res.status)
   }
   return { status: res.status, json, text }
 }

@@ -12,28 +12,171 @@ function formatPoints(points) {
   return Number.isInteger(n) ? String(n) : n.toFixed(2)
 }
 
-function normalizeApiKey(raw) {
+function looksLikeJdWebPtKey(raw) {
+  const s = String(raw ?? "").trim()
+  return /^app_open/i.test(s) || /^AAJ[A-Za-z0-9_-]{20,}$/.test(s)
+}
+
+function looksLikeJoyClawApiKey(raw) {
+  return /^JoyClaw-[A-Za-z0-9._-]{8,}$/i.test(String(raw ?? "").trim())
+}
+
+function looksLikeJoyClawPtKey(raw) {
+  return /^[0-9a-fA-F]{32}$/.test(String(raw ?? "").trim())
+}
+
+function stripWrapping(raw) {
   return String(raw ?? "")
+    .replace(/^\uFEFF/u, "")
     .trim()
     .replace(/^["']|["']$/g, "")
     .replace(/^Bearer\s+/i, "")
     .trim()
 }
 
-function normalizePtKey(raw) {
-  let s = String(raw ?? "")
-    .trim()
-    .replace(/^["']|["']$/g, "")
-    .replace(/^Bearer\s+/i, "")
-    .trim()
-  if (!s) return ""
-  const cookieMatch = s.match(/(?:^|[;\s])(?:pt_key|ptkey)\s*=\s*([^;\s"']+)/i)
-  if (cookieMatch?.[1]) {
-    s = cookieMatch[1].trim()
-  } else {
-    s = s.replace(/;+$/, "").trim()
+function extractFromConfigObject(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null
+  const prov =
+    obj?.providers?.["custom-ai-api-jdcloud-com"] ||
+    obj?.models?.providers?.["custom-ai-api-jdcloud-com"] ||
+    null
+  const apiKeyCandidate =
+    prov?.apiKey ||
+    obj?.apiKey ||
+    obj?.access ||
+    obj?.key ||
+    obj?.metadata?.apiKey ||
+    ""
+  const ptKeyCandidate =
+    obj?.token ||
+    obj?.ptKey ||
+    obj?.pt_key ||
+    obj?.env?.PT_KEY ||
+    obj?.env?.ptKey ||
+    obj?.metadata?.ptKey ||
+    ""
+  const userId = String(obj?.userId ?? obj?.uid ?? obj?.metadata?.uid ?? "").trim()
+  const realName = String(obj?.realName ?? obj?.accountId ?? obj?.metadata?.accountId ?? "").trim()
+  const apiKey = stripWrapping(apiKeyCandidate)
+  const ptKey = stripWrapping(ptKeyCandidate)
+  if (!apiKey && !ptKey && !userId && !realName) return null
+  return { apiKey, ptKey, userId, realName }
+}
+
+/**
+ * Parse user-pasted or uploaded credential text.
+ * Supports:
+ * - JoyClaw desktop JSON config files (team-auth.json, team-user.json, joyteam.json, models.json)
+ * - Raw 32-char hex ptKey, JoyClaw-... API Key, PT_KEY=... / pt_key=... strings
+ * - Multi-file concatenated text (e.g. when a host UI concatenates uploaded files)
+ */
+function parseCredentialInput(raw) {
+  const empty = { apiKey: "", ptKey: "", userId: "", realName: "", isJson: false, looksWebCookie: false }
+  const text = String(raw ?? "").replace(/^\uFEFF/u, "").trim()
+  if (!text) return empty
+
+  // 1. Direct JSON object (team-auth.json / team-user.json / joyteam.json / models.json)
+  if (text.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(text)
+      const hit = extractFromConfigObject(parsed)
+      if (hit) {
+        return {
+          ...hit,
+          isJson: true,
+          looksWebCookie: looksLikeJdWebPtKey(hit.ptKey),
+        }
+      }
+      return { ...empty, isJson: true }
+    } catch {
+      // May be concatenated JSON files or truncated snippet; fall through to pattern extraction
+    }
+  }
+
+  // 2. JSON-like text (e.g. multiple files concatenated together)
+  if (text.includes("{") && text.includes("}")) {
+    let apiKey = ""
+    let ptKey = ""
+    let userId = ""
+    let realName = ""
+    const apiMatch = text.match(/"(?:apiKey|access|key)"\s*:\s*"(JoyClaw-[^"\r\n]+)"/i)
+    if (apiMatch?.[1]) apiKey = stripWrapping(apiMatch[1])
+    const ptMatch = text.match(/"(?:token|ptKey|pt_key|PT_KEY)"\s*:\s*"([^"\r\n]+)"/)
+    if (ptMatch?.[1]) ptKey = stripWrapping(ptMatch[1])
+    const uidMatch = text.match(/"(?:userId|uid)"\s*:\s*"([^"\r\n]+)"/)
+    if (uidMatch?.[1]) userId = uidMatch[1].trim()
+    const nameMatch = text.match(/"(?:realName|accountId)"\s*:\s*"([^"\r\n]+)"/)
+    if (nameMatch?.[1]) realName = nameMatch[1].trim()
+    if (apiKey || ptKey) {
+      return {
+        apiKey,
+        ptKey,
+        userId,
+        realName,
+        isJson: true,
+        looksWebCookie: looksLikeJdWebPtKey(ptKey),
+      }
+    }
+  }
+
+  // 3. Plain text, env line, header line, or Cookie string
+  const s = stripWrapping(text)
+  if (!s) return empty
+
+  // Explicit JoyClaw-... API key anywhere in text
+  const directApiMatch = s.match(/\b(JoyClaw-[A-Za-z0-9._-]{8,})\b/i)
+  if (directApiMatch?.[1] && !/(?:pt_key|ptkey|PT_KEY)\s*[=:]/i.test(s)) {
+    return {
+      ...empty,
+      apiKey: directApiMatch[1].trim(),
+    }
+  }
+
+  // Cookie or key=value / key:value format
+  const kvMatch = s.match(/(?:^|[;\s])(?:pt_key|ptkey|PT_KEY)\s*[=:]\s*["']?([^;\s"'\r\n]+)/i)
+  if (kvMatch?.[1]) {
+    const ptKey = kvMatch[1].replace(/;+$/, "").trim()
+    return {
+      ...empty,
+      apiKey: directApiMatch?.[1] ? directApiMatch[1].trim() : "",
+      ptKey,
+      looksWebCookie: looksLikeJdWebPtKey(ptKey),
+    }
+  }
+
+  // Single-line bare token (strip trailing semicolons and reject multiline garbage)
+  const firstLine = s.split(/\r?\n/).map((l) => l.trim()).find(Boolean) || ""
+  const clean = firstLine.replace(/;+$/, "").trim()
+  if (looksLikeJoyClawApiKey(clean)) {
+    return { ...empty, apiKey: clean }
+  }
+  return {
+    ...empty,
+    ptKey: clean,
+    looksWebCookie: looksLikeJdWebPtKey(clean),
+  }
+}
+
+function normalizeApiKey(raw) {
+  const text = String(raw ?? "").replace(/^\uFEFF/u, "").trim()
+  if (!text) return ""
+  if (text.startsWith("{") || (text.includes("{") && text.includes('"apiKey"'))) {
+    return parseCredentialInput(text).apiKey
+  }
+  const s = stripWrapping(text)
+  if (/[\r\n]/.test(s)) {
+    return parseCredentialInput(text).apiKey
   }
   return s
+}
+
+function normalizePtKey(raw) {
+  const text = String(raw ?? "").replace(/^\uFEFF/u, "").trim()
+  if (!text) return ""
+  const parsed = parseCredentialInput(text)
+  if (parsed.isJson) return parsed.ptKey
+  if (parsed.ptKey) return parsed.ptKey
+  return ""
 }
 
 function credentialOf(auth) {
@@ -332,6 +475,10 @@ function isInsufficientPointsError(status, json, text = "") {
 export const _pure = {
   num,
   formatPoints,
+  looksLikeJdWebPtKey,
+  looksLikeJoyClawApiKey,
+  looksLikeJoyClawPtKey,
+  parseCredentialInput,
   normalizeApiKey,
   normalizePtKey,
   credentialOf,

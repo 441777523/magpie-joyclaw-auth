@@ -2,6 +2,15 @@
 
 All notable changes to **magpie-joyclaw-auth** are documented in this file.
 
+## [0.1.5] - 2026-12-11
+
+### Fixed
+- **Uploaded JoyClaw config files failed to add**: `parseCredentialInput()` now parses JoyClaw desktop JSON config files (`team-auth.json`, `team-user.json`, `joyteam.json`, `models.json`, including multi-file uploads/concatenated text) directly in both sign-in prompts and Magpie's native `auth.import(texts)` hook.
+- **Misleading JD shopping web cookie hint & silent broken API Key saves**:
+  - Clarified prompts that JoyClaw requires the 32-char hex `ptKey` from the JoyClaw desktop state directory (not JD shopping website `app_open...`/`AAJ...` cookies), and surfaced actionable Chinese guidance when a web cookie is pasted.
+  - Updated `API Key` sign-in (`methods[2]`) to automatically exchange a pasted 32-char JoyClaw `ptKey` (or uploaded config JSON) into a real `JoyClaw-...` API Key instead of saving an unusable credential, while rejecting invalid web cookies cleanly.
+- **HTTP 200 business `code: 401` expiry detection**: `fetchUserInfo()`, `exchangeApiKey()`, `fetchUserAmount()`, and `reportClientWakeup()` now recognize `agentrs.jd.com`'s HTTP 200 `{ code: 401 }` responses as `signIn: "expired"` and guard against invalid multiline HTTP header values.
+
 ## [0.1.4] - 2026-12-10
 
 ### Documentation & Community

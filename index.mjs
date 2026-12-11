@@ -156,17 +156,22 @@ export const JoyClawAuthPlugin = async ({ client } = {}, options = {}) => {
           }),
         },
         {
-          // Paste ptKey (or full pt_key=... cookie):
+          // Paste ptKey OR upload/paste JoyClaw desktop JSON config (team-auth.json / team-user.json / joyteam.json / models.json):
           // type:"api" with a password prompt sets keyAsked=true in Magpie so only these prompts render.
           type: "api",
-          label: "粘贴 ptKey 登录（自动换取 API Key，支持查积分与签到）",
+          label: "粘贴 ptKey / 上传配置文件登录（自动换取 API Key，支持查积分与签到）",
           prompts: [
             {
               type: "password",
               key: "ptKey",
-              message: "JoyClaw / 京东 ptKey（支持直接粘贴 ptKey 或含 pt_key=... 的 Cookie）",
-              placeholder: "app_open... 或 pt_key=...;",
-              validate: (v) => (_pure.normalizePtKey(v) ? undefined : "请粘贴 ptKey"),
+              message: "JoyClaw 客户端 ptKey 或配置文件（支持上传/粘贴 team-auth.json、team-user.json、joyteam.json、models.json）",
+              placeholder: "32 位十六进制 ptKey（来自 JoyClaw 客户端，非京东网页端 app_open Cookie）",
+              validate: (v) => {
+                const p = _pure.parseCredentialInput(v)
+                return p.ptKey || p.apiKey
+                  ? undefined
+                  : "请粘贴 JoyClaw 32 位 ptKey 或上传客户端配置文件（team-auth.json / joyteam.json / models.json）"
+              },
             },
             {
               type: "text",
@@ -179,25 +184,39 @@ export const JoyClawAuthPlugin = async ({ client } = {}, options = {}) => {
           ],
           authorize: async (inputs, ctx) => {
             const signal = ctx?.signal
-            const ptKey = _pure.normalizePtKey(inputs?.ptKey)
-            if (!ptKey) return { type: "failed", error: "请粘贴 ptKey" }
+            const parsed = _pure.parseCredentialInput(inputs?.ptKey)
+            if (!parsed.ptKey && !parsed.apiKey) {
+              return {
+                type: "failed",
+                error: parsed.isJson
+                  ? "配置文件中未找到 ptKey（token / PT_KEY）或 JoyClaw API Key，请上传 JoyClaw 状态目录下的 team-auth.json、team-user.json、joyteam.json 或 models.json"
+                  : "请粘贴 JoyClaw 32 位 ptKey 或上传客户端配置文件",
+              }
+            }
 
-            let info = null
-            let apiKey = ""
-            try {
-              info = await fetchUserInfo(ptKey, fetchImpl, { signal })
-              apiKey = _pure.normalizeApiKey(await exchangeApiKey(ptKey, fetchImpl, { signal }))
-            } catch (e) {
-              return { type: "failed", error: String(e?.message ?? e) }
+            let apiKey = parsed.apiKey
+            const ptKey = parsed.ptKey
+            let userId = parsed.userId
+            let realName = parsed.realName
+
+            if (ptKey) {
+              try {
+                const info = await fetchUserInfo(ptKey, fetchImpl, { signal })
+                if (info?.userId) userId = String(info.userId)
+                if (info?.realName) realName = String(info.realName)
+                if (!apiKey || !_pure.looksLikeJoyClawApiKey(apiKey)) {
+                  apiKey = _pure.normalizeApiKey(await exchangeApiKey(ptKey, fetchImpl, { signal }))
+                }
+              } catch (e) {
+                return { type: "failed", error: String(e?.message ?? e) }
+              }
             }
 
             if (!apiKey) {
-              return { type: "failed", error: "未能通过该 ptKey 换取 JoyClaw API Key" }
+              return { type: "failed", error: "未能换取 JoyClaw API Key，请确认 ptKey 来自 JoyClaw 客户端且未过期" }
             }
 
             const note = String(inputs?.note ?? "").trim()
-            const userId = info?.userId ? String(info.userId) : ""
-            const realName = info?.realName ? String(info.realName) : ""
             const accountId = note || realName || userId || `JoyClaw ${apiKey.slice(-6)}`
 
             return {
@@ -207,7 +226,7 @@ export const JoyClawAuthPlugin = async ({ client } = {}, options = {}) => {
               expires: Date.now() + DEFAULT_EXPIRES_MS,
               accountId,
               uid: userId || undefined,
-              ptKey,
+              ptKey: ptKey || undefined,
             }
           },
         },
@@ -219,15 +238,18 @@ export const JoyClawAuthPlugin = async ({ client } = {}, options = {}) => {
             {
               type: "password",
               key: "apiKey",
-              message: "JoyClaw API Key（Bearer token）",
+              message: "JoyClaw API Key（JoyClaw-... Bearer token；若误填 32 位 ptKey 会自动换取）",
               placeholder: "JoyClaw-...",
-              validate: (v) => (_pure.normalizeApiKey(v) ? undefined : "请粘贴 JoyClaw API Key"),
+              validate: (v) => {
+                const p = _pure.parseCredentialInput(v)
+                return p.apiKey || p.ptKey ? undefined : "请粘贴 JoyClaw API Key（JoyClaw-...）"
+              },
             },
             {
               type: "password",
               key: "ptKey",
-              message: "ptKey（可选，填写后可查实时积分与每日签到）",
-              placeholder: "留空也可正常对话",
+              message: "ptKey（可选，JoyClaw 客户端 32 位 ptKey，填写后可查实时积分与每日签到）",
+              placeholder: "留空也可正常对话（请勿填京东网页端 app_open Cookie）",
               required: false,
               validate: () => undefined,
             },
@@ -242,19 +264,51 @@ export const JoyClawAuthPlugin = async ({ client } = {}, options = {}) => {
           ],
           authorize: async (inputs, ctx) => {
             const signal = ctx?.signal
-            const apiKey = _pure.normalizeApiKey(inputs?.apiKey)
-            if (!apiKey) return { type: "failed", error: "请粘贴 JoyClaw API Key" }
+            const parsedKey = _pure.parseCredentialInput(inputs?.apiKey)
+            const parsedPt = _pure.parseCredentialInput(inputs?.ptKey)
 
-            const ptKey = _pure.normalizePtKey(inputs?.ptKey)
-            let userId = ""
-            let realName = ""
-            if (ptKey) {
+            let apiKey = parsedKey.apiKey || parsedPt.apiKey
+            let ptKey = parsedPt.ptKey || parsedKey.ptKey
+            let userId = parsedPt.userId || parsedKey.userId
+            let realName = parsedPt.realName || parsedKey.realName
+
+            // If user pasted a bare string into apiKey field that isn't JoyClaw-...:
+            // - If it looks like a JD web cookie (app_open... / AAJ...), reject clearly.
+            // - Otherwise, if we have a ptKey candidate (e.g. user pasted 32-char JoyClaw ptKey into API Key field),
+            //   automatically exchange it for a real JoyClaw-... API Key instead of saving a broken credential.
+            if (!apiKey && ptKey) {
+              if (_pure.looksLikeJdWebPtKey(ptKey)) {
+                return {
+                  type: "failed",
+                  error:
+                    "不能把京东购物网页端 Cookie（app_open.../AAJ...）当作 JoyClaw API Key。请填写 JoyClaw-... 格式的 API Key，或粘贴 JoyClaw 客户端 32 位 ptKey / 上传 team-auth.json",
+                }
+              }
               try {
                 const info = await fetchUserInfo(ptKey, fetchImpl, { signal })
                 if (info?.userId) userId = String(info.userId)
                 if (info?.realName) realName = String(info.realName)
-              } catch {
-                // optional
+                apiKey = _pure.normalizeApiKey(await exchangeApiKey(ptKey, fetchImpl, { signal }))
+              } catch (e) {
+                return {
+                  type: "failed",
+                  error: `该值不是 JoyClaw-... API Key，尝试按 ptKey 换取也失败：${String(e?.message ?? e)}`,
+                }
+              }
+            }
+
+            if (!apiKey) {
+              return { type: "failed", error: "请粘贴 JoyClaw-... 格式的 API Key" }
+            }
+
+            if (ptKey && !userId && !realName) {
+              try {
+                const info = await fetchUserInfo(ptKey, fetchImpl, { signal })
+                if (info?.userId) userId = String(info.userId)
+                if (info?.realName) realName = String(info.realName)
+              } catch (e) {
+                if (signal?.aborted) return { type: "failed", error: "已取消登录" }
+                log(`可选 ptKey 校验跳过：${e?.message ?? e}`, "warn")
               }
             }
 
@@ -273,6 +327,79 @@ export const JoyClawAuthPlugin = async ({ client } = {}, options = {}) => {
           },
         },
       ],
+
+      importFrom:
+        "JoyClaw 客户端状态文件：team-auth.json、team-user.json、joyteam.json 或 models.json（macOS: ~/Library/Application Support/JoyClaw/state/，Windows: %APPDATA%\\JoyClaw\\state\\）",
+
+      async import(texts, ctx) {
+        const signal = ctx?.signal
+        const list = (Array.isArray(texts) ? texts : [texts]).filter((t) => typeof t === "string" && t.trim())
+        if (!list.length) {
+          return [{ type: "failed", error: "未提供可导入的 JoyClaw 配置文件" }]
+        }
+
+        // Parse each uploaded file; merge complementary files of the same account (e.g. team-auth.json + team-user.json + models.json)
+        const parsedList = list.map((t) => _pure.parseCredentialInput(t))
+        const grouped = []
+        const mergeTarget = { apiKey: "", ptKey: "", userId: "", realName: "" }
+        let distinctPtKeys = new Set(parsedList.map((p) => p.ptKey).filter(Boolean))
+        let distinctApiKeys = new Set(parsedList.map((p) => p.apiKey).filter(Boolean))
+
+        if (distinctPtKeys.size <= 1 && distinctApiKeys.size <= 1) {
+          for (const p of parsedList) {
+            if (!mergeTarget.apiKey && p.apiKey) mergeTarget.apiKey = p.apiKey
+            if (!mergeTarget.ptKey && p.ptKey) mergeTarget.ptKey = p.ptKey
+            if (!mergeTarget.userId && p.userId) mergeTarget.userId = p.userId
+            if (!mergeTarget.realName && p.realName) mergeTarget.realName = p.realName
+          }
+          grouped.push(mergeTarget)
+        } else {
+          for (const p of parsedList) grouped.push(p)
+        }
+
+        const results = []
+        for (const item of grouped) {
+          if (!item.ptKey && !item.apiKey) {
+            results.push({
+              type: "failed",
+              error: "文件中未找到 JoyClaw ptKey（token / PT_KEY）或 API Key（JoyClaw-...）",
+            })
+            continue
+          }
+          let apiKey = item.apiKey
+          const ptKey = item.ptKey
+          let userId = item.userId
+          let realName = item.realName
+          if (ptKey) {
+            try {
+              const info = await fetchUserInfo(ptKey, fetchImpl, { signal })
+              if (info?.userId) userId = String(info.userId)
+              if (info?.realName) realName = String(info.realName)
+              if (!apiKey || !_pure.looksLikeJoyClawApiKey(apiKey)) {
+                apiKey = _pure.normalizeApiKey(await exchangeApiKey(ptKey, fetchImpl, { signal }))
+              }
+            } catch (e) {
+              results.push({ type: "failed", error: String(e?.message ?? e), accountId: realName || userId || undefined })
+              continue
+            }
+          }
+          if (!apiKey) {
+            results.push({ type: "failed", error: "未能换取 JoyClaw API Key", accountId: realName || userId || undefined })
+            continue
+          }
+          const accountId = realName || userId || `JoyClaw ${apiKey.slice(-6)}`
+          results.push({
+            type: "success",
+            access: apiKey,
+            refresh: "",
+            expires: Date.now() + DEFAULT_EXPIRES_MS,
+            accountId,
+            uid: userId || undefined,
+            ptKey: ptKey || undefined,
+          })
+        }
+        return results
+      },
 
       async loader(getAuth) {
         const auth = await getAuth()

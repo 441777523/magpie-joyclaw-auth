@@ -302,3 +302,135 @@ test("cleanupLegacyTempInstances removes 0.1.0 temp directory idempotently", () 
     rmSync(sandbox, { recursive: true, force: true })
   }
 })
+
+test("parseCredentialInput parses macOS/Windows JoyClaw JSON config files (team-auth, team-user, joyteam, models)", () => {
+  const teamAuth = _pure.parseCredentialInput(
+    JSON.stringify({ token: "82C8E936CCB0112233445566778899AA", source: "desktop-sync" })
+  )
+  assert.equal(teamAuth.ptKey, "82C8E936CCB0112233445566778899AA")
+  assert.equal(teamAuth.isJson, true)
+
+  const teamUser = _pure.parseCredentialInput(
+    JSON.stringify({ userId: "jd_u99", realName: "Mac用户", ptKey: "AA11BB22CC33DD44EE55FF6677889900" })
+  )
+  assert.equal(teamUser.ptKey, "AA11BB22CC33DD44EE55FF6677889900")
+  assert.equal(teamUser.userId, "jd_u99")
+  assert.equal(teamUser.realName, "Mac用户")
+
+  const joyteam = _pure.parseCredentialInput(
+    JSON.stringify({
+      env: { PT_KEY: "11223344556677889900AABBCCDDEEFF" },
+      models: { providers: { "custom-ai-api-jdcloud-com": { apiKey: "JoyClaw-from-mac-joyteam" } } },
+    })
+  )
+  assert.equal(joyteam.ptKey, "11223344556677889900AABBCCDDEEFF")
+  assert.equal(joyteam.apiKey, "JoyClaw-from-mac-joyteam")
+
+  const modelsOnly = _pure.parseCredentialInput(
+    JSON.stringify({ providers: { "custom-ai-api-jdcloud-com": { apiKey: "JoyClaw-from-models-only" } } })
+  )
+  assert.equal(modelsOnly.apiKey, "JoyClaw-from-models-only")
+  assert.equal(modelsOnly.ptKey, "")
+})
+
+test("Method 1 accepts uploaded JSON config files and rejects JD web app_open cookies with clear guidance", async () => {
+  const mockFetch = async (url, init) => {
+    const pt = init?.headers?.ptKey || ""
+    if (pt === "82C8E936CCB0112233445566778899AA") {
+      if (String(url).includes("userInfo")) {
+        return new Response(JSON.stringify({ code: 0, data: { userId: "jd_mac", realName: "Mac昵称" } }), { status: 200 })
+      }
+      if (String(url).includes("getJoyClawUserApiKey")) {
+        return new Response(JSON.stringify({ code: 0, data: "JoyClaw-mac-exchanged" }), { status: 200 })
+      }
+    }
+    return new Response(JSON.stringify({ code: 401, msg: "账号未登录" }), { status: 200 })
+  }
+
+  const plugin = await JoyClawAuthPlugin({}, { fetchImpl: mockFetch })
+  const m1 = plugin.auth.methods[1]
+
+  // Uploaded macOS team-auth.json
+  const ok = await m1.authorize({
+    ptKey: JSON.stringify({ token: "82C8E936CCB0112233445566778899AA", source: "desktop-sync" }),
+  })
+  assert.equal(ok.type, "success")
+  assert.equal(ok.access, "JoyClaw-mac-exchanged")
+  assert.equal(ok.ptKey, "82C8E936CCB0112233445566778899AA")
+  assert.equal(ok.accountId, "Mac昵称")
+
+  // Uploaded models.json (apiKey only, no ptKey)
+  const okModels = await m1.authorize({
+    ptKey: JSON.stringify({ providers: { "custom-ai-api-jdcloud-com": { apiKey: "JoyClaw-only-key-123" } } }),
+  })
+  assert.equal(okModels.type, "success")
+  assert.equal(okModels.access, "JoyClaw-only-key-123")
+  assert.equal(okModels.ptKey, undefined)
+
+  // JD shopping web cookie app_open...
+  const webFail = await m1.authorize({ ptKey: "pt_pin=jd_abc; pt_key=app_openAAJpTestCookie123456;" })
+  assert.equal(webFail.type, "failed")
+  assert.match(webFail.error, /app_open/)
+  assert.match(webFail.error, /team-auth\.json/)
+})
+
+test("Method 2 auto-exchanges 32-char ptKey pasted into API Key field and rejects JD web app_open cookies", async () => {
+  const mockFetch = async (url, init) => {
+    const pt = init?.headers?.ptKey || ""
+    if (pt === "82C8E936CCB0112233445566778899AA") {
+      if (String(url).includes("userInfo")) {
+        return new Response(JSON.stringify({ code: 0, data: { userId: "jd_u2", realName: "自动换取号" } }), { status: 200 })
+      }
+      if (String(url).includes("getJoyClawUserApiKey")) {
+        return new Response(JSON.stringify({ code: 0, data: "JoyClaw-auto-exchanged-2" }), { status: 200 })
+      }
+    }
+    return new Response(JSON.stringify({ code: 401, msg: "账号未登录" }), { status: 200 })
+  }
+
+  const plugin = await JoyClawAuthPlugin({}, { fetchImpl: mockFetch })
+  const m2 = plugin.auth.methods[2]
+
+  // User puts 32-char ptKey into both fields -> auto-exchanges to real JoyClaw-... API Key
+  const autoOk = await m2.authorize({
+    apiKey: "82C8E936CCB0112233445566778899AA",
+    ptKey: "82C8E936CCB0112233445566778899AA",
+  })
+  assert.equal(autoOk.type, "success")
+  assert.equal(autoOk.access, "JoyClaw-auto-exchanged-2")
+  assert.equal(autoOk.ptKey, "82C8E936CCB0112233445566778899AA")
+  assert.equal(autoOk.accountId, "自动换取号")
+
+  // User puts JD web app_open cookie into both fields -> rejected cleanly instead of saving broken key
+  const rejected = await m2.authorize({
+    apiKey: "app_openAAJpFakeWebCookie12345",
+    ptKey: "app_openAAJpFakeWebCookie12345",
+  })
+  assert.equal(rejected.type, "failed")
+  assert.match(rejected.error, /app_open/)
+})
+
+test("auth.import merges complementary macOS config files (team-auth.json + team-user.json)", async () => {
+  const mockFetch = async (url, init) => {
+    if (init?.headers?.ptKey === "82C8E936CCB0112233445566778899AA") {
+      if (String(url).includes("userInfo")) {
+        return new Response(JSON.stringify({ code: 0, data: { userId: "jd_imp", realName: "导入账号" } }), { status: 200 })
+      }
+      if (String(url).includes("getJoyClawUserApiKey")) {
+        return new Response(JSON.stringify({ code: 0, data: "JoyClaw-imported-key" }), { status: 200 })
+      }
+    }
+    return new Response(JSON.stringify({ code: 401, msg: "账号未登录" }), { status: 200 })
+  }
+
+  const plugin = await JoyClawAuthPlugin({}, { fetchImpl: mockFetch })
+  assert.equal(typeof plugin.auth.import, "function")
+  const results = await plugin.auth.import([
+    JSON.stringify({ token: "82C8E936CCB0112233445566778899AA" }),
+    JSON.stringify({ userId: "jd_imp", realName: "导入账号" }),
+  ])
+  assert.equal(results.length, 1)
+  assert.equal(results[0].type, "success")
+  assert.equal(results[0].access, "JoyClaw-imported-key")
+  assert.equal(results[0].accountId, "导入账号")
+})

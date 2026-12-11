@@ -39,8 +39,8 @@
   - Automatically cleans up legacy `0.1.0` `magpie-joyclaw-instances` folders from the system temp directory on startup.
 - **3 Sign-In Methods (Fully Aligned With Magpie's Host Auth Contract)**
   1. **One-Click Local JoyClaw Desktop Import (Recommended)**: Scans JoyClaw state folders across Windows / macOS / Linux (`team-auth.json`, `team-user.json`, `joyteam.json`, and `agents/*/agent/models.json`) and imports `apiKey` + `ptKey` directly without opening a browser.
-  2. **Sign In With `ptKey`**: No desktop client needed; paste a raw `ptKey` or a full `pt_key=...;` Cookie string to auto-extract and exchange for a `Bearer` API Key, unlocking both real-time points display and daily check-in.
-  3. **Sign In With JoyClaw API Key**: Pure API Key login (strips `Bearer ` prefix automatically; optionally provide `ptKey` to enable live points display and daily check-in).
+  2. **Sign In With `ptKey` or Config File Upload**: Upload or paste JoyClaw desktop JSON config files (`team-auth.json`, `team-user.json`, `joyteam.json`, `models.json`) or the 32-char hex `ptKey` inside them to auto-exchange for a `Bearer` API Key, unlocking real-time points display and daily check-in. Also implements Magpie's native `auth.import` file import hook.
+  3. **Sign In With JoyClaw API Key**: Pure API Key (`JoyClaw-...`) login (strips `Bearer ` prefix automatically; if a 32-char JoyClaw `ptKey` is pasted here, it is automatically exchanged for a real API Key; optionally provide `ptKey` for live points and daily check-in).
 - **Real-Time Points Card & Multi-Account Failover**
   - Queries `/api/saas/coupon/v1/getUserAmount?channelCode=JoyClaw` to display live `availablePoints`; accounts at `0` points are marked exhausted and sink to the bottom of routing.
   - Upstream `403 / 1058` (insufficient points) is automatically mapped to `429 rate_limited`, triggering Magpie's automatic multi-account rotation and failover.
@@ -96,6 +96,14 @@ magpie plugin add /path/to/magpie-joyclaw-auth
 
 ## FAQ
 
+- **Where do I get JoyClaw `ptKey` and `JoyClaw-...` API Key? Can I use a JD shopping web cookie?**
+  - **No** — JD shopping website cookies (`app_open...` / `AAJ...`) are rejected by JoyClaw's backend (`账号未登录`).
+  - Sign into the JoyClaw desktop app once; credentials are stored in its state directory:
+    - **macOS**: `~/Library/Application Support/JoyClaw/state/`
+    - **Windows**: `%APPDATA%\JoyClaw\state\`
+    - **Linux**: `~/.config/JoyClaw/state/`
+  - `team-auth.json` (`token`, 32-char hex) holds the `ptKey`, and `joyteam.json` or `agents/*/agent/models.json` (`providers["custom-ai-api-jdcloud-com"].apiKey`, starting with `JoyClaw-`) holds the API Key.
+  - Starting with `v0.1.5`, you don't need to extract fields manually — simply upload or paste any of those JSON files directly in the sign-in dialog.
 - **Stuck on "Complete sign-in in your browser" after upgrading in-place from `v0.1.2` to `v0.1.3` when entering `ptKey`?**
   `v0.1.3` migrated `ptKey` and `API Key` sign-in from legacy `oauth` to standard `api` password forms, so Magpie's UI may still cache the old auth schema after an in-place upgrade. **Fully quit and restart Magpie** (or click refresh `↻` on the provider card); if your previously submitted `ptKey` was valid, the account usually appears right away after restart.
 - **Sign-in, `ptKey` exchange, or daily check-in times out or fails?**
@@ -107,6 +115,7 @@ magpie plugin add /path/to/magpie-joyclaw-auth
 
 See [CHANGELOG.md](./CHANGELOG.md) for full details.
 
+- **v0.1.5**: Added direct JSON config file parsing (`team-auth.json`, `team-user.json`, `joyteam.json`, `models.json`) and Magpie's native `auth.import` hook; fixed HTTP 200 business `code: 401` expiry detection; rejected JD shopping web `app_open...` cookies with clear guidance; auto-exchanged 32-char JoyClaw `ptKey` pasted into the API Key field instead of saving broken credentials.
 - **v0.1.4**: Added full 1:1 aligned `README_EN.md`, cross-language navigation, QQ community group (`1103202551`), and synced npm package README.
 - **v0.1.3**: Fixed `joyclaw's sign-in gave nothing to finish it with` across all 3 sign-in methods (`oauth` instant `opened: true` + `callback()` for local import; `type: "api"` password forms for `ptKey` & `API Key`); added `joyteam.json` discovery and `pt_key=...;` Cookie parsing; removed no-op `refresh()` stub and forwarded abort signals.
 - **v0.1.2**: Upgraded daily 10,000-point check-in to pure HTTP (no desktop app required, works across Windows / macOS / Linux) and added automatic startup cleanup for legacy `0.1.0` temp directories.
