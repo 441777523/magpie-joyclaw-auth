@@ -115,6 +115,7 @@ magpie plugin add /path/to/magpie-joyclaw-auth
 
 完整记录见 [CHANGELOG.md](./CHANGELOG.md)。
 
+- **v0.1.6**：修复 SSE 流式清洗未剥离上游 `content-encoding` / `transfer-encoding` 头可能导致的客户端 `error decoding response body` 报错；补齐对话接口 HTTP 200 业务 `code: 401` 过期映射；优化多文件 JSON 解析优先级（优先 `env.PT_KEY` 而非无关 `gateway.auth.token`）并拦截 API Key 登录可选 `ptKey` 栏误填京东网页端 Cookie。
 - **v0.1.5**：支持直接上传/粘贴 macOS & Windows 端 JoyClaw 配置文件（`team-auth.json`、`team-user.json`、`joyteam.json`、`models.json`）并新增 Magpie 原生 `auth.import` 文件导入；修复业务 `HTTP 200 / code: 401` 过期识别；拦截京东购物网页端 `app_open...` Cookie 并给出清晰指引；API Key 方式误填 32 位 `ptKey` 时自动换取真实 API Key，避免静默入库不可用凭证。
 - **v0.1.4**：新增完整 1:1 对齐英文文档 `README_EN.md` 与中英互链，新增官方 QQ 交流群（`1103202551`）并同步更新 npm 简介页。
 - **v0.1.3**：修复所有 3 种登录方式在 Magpie 中报错 `joyclaw's sign-in gave nothing to finish it with` 的宿主协议不兼容问题（本机导入改为标准 `oauth` 立即返回 `opened: true` + `callback()`，粘贴 `ptKey` / `API Key` 改为 `type: "api"` 密码表单）；补充扫描 `joyteam.json`（`env.PT_KEY` 与 `models.providers`）、支持粘贴 `pt_key=...;` Cookie 自动提取，移除无效 `refresh()` 存根并透传取消信号。

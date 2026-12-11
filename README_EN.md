@@ -115,6 +115,7 @@ magpie plugin add /path/to/magpie-joyclaw-auth
 
 See [CHANGELOG.md](./CHANGELOG.md) for full details.
 
+- **v0.1.6**: Stripped upstream `content-encoding` / `transfer-encoding` headers on sanitized SSE streams (preventing client `error decoding response body` errors); mapped HTTP 200 business `code: 401` chat responses to `401` + `X-Magpie-Sign-In: expired`; prioritized `env.PT_KEY` over unrelated `token` fields in multi-file JSON parsing; rejected JD web `app_open...` cookies in Method 2's optional `ptKey` field.
 - **v0.1.5**: Added direct JSON config file parsing (`team-auth.json`, `team-user.json`, `joyteam.json`, `models.json`) and Magpie's native `auth.import` hook; fixed HTTP 200 business `code: 401` expiry detection; rejected JD shopping web `app_open...` cookies with clear guidance; auto-exchanged 32-char JoyClaw `ptKey` pasted into the API Key field instead of saving broken credentials.
 - **v0.1.4**: Added full 1:1 aligned `README_EN.md`, cross-language navigation, QQ community group (`1103202551`), and synced npm package README.
 - **v0.1.3**: Fixed `joyclaw's sign-in gave nothing to finish it with` across all 3 sign-in methods (`oauth` instant `opened: true` + `callback()` for local import; `type: "api"` password forms for `ptKey` & `API Key`); added `joyteam.json` discovery and `pt_key=...;` Cookie parsing; removed no-op `refresh()` stub and forwarded abort signals.

@@ -434,3 +434,57 @@ test("auth.import merges complementary macOS config files (team-auth.json + team
   assert.equal(results[0].access, "JoyClaw-imported-key")
   assert.equal(results[0].accountId, "导入账号")
 })
+
+test("joyclawFetch strips content-encoding/transfer-encoding on sanitized SSE and maps HTTP 200 code:401", async () => {
+  const sseMock = async () =>
+    new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n', {
+      status: 200,
+      headers: {
+        "content-type": "text/event-stream",
+        "content-encoding": "gzip",
+        "transfer-encoding": "chunked",
+        "content-length": "999",
+      },
+    })
+  const sseRes = await joyclawFetch({
+    input: "https://agentrs.jd.com/api/saas/openai-u/v1/chat/completions",
+    init: { method: "POST", body: JSON.stringify({ model: "DeepSeek-V4-Flash", messages: [], stream: true }) },
+    apiKey: "JoyClaw-test",
+    fetcher: sseMock,
+  })
+  assert.equal(sseRes.headers.get("content-encoding"), null)
+  assert.equal(sseRes.headers.get("transfer-encoding"), null)
+  assert.equal(sseRes.headers.get("content-length"), null)
+  assert.match(sseRes.headers.get("content-type"), /^text\/event-stream/)
+
+  const expMock = async () =>
+    new Response(JSON.stringify({ code: 401, msg: "账号未登录" }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    })
+  const expRes = await joyclawFetch({
+    input: "https://agentrs.jd.com/api/saas/openai-u/v1/chat/completions",
+    init: { method: "POST", body: JSON.stringify({ model: "DeepSeek-V4-Flash", messages: [], stream: true }) },
+    apiKey: "JoyClaw-test",
+    fetcher: expMock,
+  })
+  assert.equal(expRes.status, 401)
+  assert.equal(expRes.headers.get("x-magpie-sign-in"), "expired")
+})
+
+test("parseCredentialInput prioritizes PT_KEY over unrelated gateway token and Method 2 rejects web cookie in optional ptKey", async () => {
+  const concat =
+    '{"gateway":{"auth":{"token":"unrelated-gw-token-999"}},"env":{"PT_KEY":"82C8E936CCB0112233445566778899AA"}}' +
+    '\n{"providers":{"custom-ai-api-jdcloud-com":{"apiKey":"JoyClaw-abc+def/123="}}}'
+  const parsed = _pure.parseCredentialInput(concat)
+  assert.equal(parsed.ptKey, "82C8E936CCB0112233445566778899AA")
+  assert.equal(parsed.apiKey, "JoyClaw-abc+def/123=")
+
+  const plugin = await JoyClawAuthPlugin()
+  const badOpt = await plugin.auth.methods[2].authorize({
+    apiKey: "JoyClaw-valid-key-123456",
+    ptKey: "app_openAAJpWebCookie123456",
+  })
+  assert.equal(badOpt.type, "failed")
+  assert.match(badOpt.error, /app_open/)
+})

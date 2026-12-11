@@ -114,7 +114,7 @@ export async function joyclawFetch({ input, init, apiKey, fetcher = fetch }) {
       json = null
     }
 
-    if (upstreamRes.status === 401) {
+    if (upstreamRes.status === 401 || json?.code === 401) {
       return jsonResponse(
         401,
         json || { error: { message: "JoyClaw API Key 无效或已过期", type: "authentication_error" } },
@@ -162,6 +162,10 @@ export async function joyclawFetch({ input, init, apiKey, fetcher = fetch }) {
     const sanitized = upstreamRes.body.pipeThrough(createSseSanitizeStream())
     const outHeaders = new Headers(upstreamRes.headers)
     outHeaders.delete("content-length")
+    outHeaders.delete("content-encoding")
+    outHeaders.delete("transfer-encoding")
+    outHeaders.set("content-type", "text/event-stream; charset=utf-8")
+    outHeaders.set("cache-control", "no-cache")
     return new Response(sanitized, {
       status: upstreamRes.status,
       statusText: upstreamRes.statusText,

@@ -2,6 +2,15 @@
 
 All notable changes to **magpie-joyclaw-auth** are documented in this file.
 
+## [0.1.6] - 2026-12-11
+
+### Fixed
+- **SSE streaming response headers (`error decoding response body`)**: `joyclawFetch()` now strips upstream `content-encoding` and `transfer-encoding` headers (in addition to `content-length`) when piping through the decoded UTF-8 SSE sanitizer, and sets explicit `text/event-stream; charset=utf-8` + `cache-control: no-cache` headers.
+- **HTTP 200 business `code: 401` on chat completions**: `joyclawFetch()` now maps upstream HTTP 200 `{ code: 401 }` responses to HTTP `401` with `X-Magpie-Sign-In: expired` instead of `502`.
+- **Credential parsing & Method 2 optional `ptKey` guard**:
+  - Prioritized `env.PT_KEY` / `ptKey` over generic `token` fields (avoiding accidental match on `gateway.auth.token` in concatenated `joyteam.json` uploads) and widened `JoyClaw-...` character matching to preserve base64-style characters (`/`, `+`, `=`).
+  - Rejected JD shopping web cookies (`app_open...` / `AAJ...`) pasted into Method 2's optional `ptKey` field with clear guidance instead of saving an unusable `ptKey`.
+
 ## [0.1.5] - 2026-12-11
 
 ### Fixed

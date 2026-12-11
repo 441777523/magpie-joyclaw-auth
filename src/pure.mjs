@@ -18,7 +18,7 @@ function looksLikeJdWebPtKey(raw) {
 }
 
 function looksLikeJoyClawApiKey(raw) {
-  return /^JoyClaw-[A-Za-z0-9._-]{8,}$/i.test(String(raw ?? "").trim())
+  return /^JoyClaw-[^\s"'`;]{8,}$/i.test(String(raw ?? "").trim())
 }
 
 function looksLikeJoyClawPtKey(raw) {
@@ -48,12 +48,12 @@ function extractFromConfigObject(obj) {
     obj?.metadata?.apiKey ||
     ""
   const ptKeyCandidate =
-    obj?.token ||
-    obj?.ptKey ||
-    obj?.pt_key ||
     obj?.env?.PT_KEY ||
     obj?.env?.ptKey ||
+    obj?.ptKey ||
+    obj?.pt_key ||
     obj?.metadata?.ptKey ||
+    obj?.token ||
     ""
   const userId = String(obj?.userId ?? obj?.uid ?? obj?.metadata?.uid ?? "").trim()
   const realName = String(obj?.realName ?? obj?.accountId ?? obj?.metadata?.accountId ?? "").trim()
@@ -101,7 +101,10 @@ function parseCredentialInput(raw) {
     let realName = ""
     const apiMatch = text.match(/"(?:apiKey|access|key)"\s*:\s*"(JoyClaw-[^"\r\n]+)"/i)
     if (apiMatch?.[1]) apiKey = stripWrapping(apiMatch[1])
-    const ptMatch = text.match(/"(?:token|ptKey|pt_key|PT_KEY)"\s*:\s*"([^"\r\n]+)"/)
+    const ptMatch =
+      text.match(/"(?:PT_KEY|ptKey|pt_key)"\s*:\s*"([^"\r\n]+)"/) ||
+      text.match(/"token"\s*:\s*"([0-9a-fA-F]{32})"/) ||
+      text.match(/"token"\s*:\s*"([^"\r\n]+)"/)
     if (ptMatch?.[1]) ptKey = stripWrapping(ptMatch[1])
     const uidMatch = text.match(/"(?:userId|uid)"\s*:\s*"([^"\r\n]+)"/)
     if (uidMatch?.[1]) userId = uidMatch[1].trim()
@@ -124,7 +127,7 @@ function parseCredentialInput(raw) {
   if (!s) return empty
 
   // Explicit JoyClaw-... API key anywhere in text
-  const directApiMatch = s.match(/\b(JoyClaw-[A-Za-z0-9._-]{8,})\b/i)
+  const directApiMatch = s.match(/(?:^|[\s"'=:])(JoyClaw-[^\s"'`;]{8,})/i)
   if (directApiMatch?.[1] && !/(?:pt_key|ptkey|PT_KEY)\s*[=:]/i.test(s)) {
     return {
       ...empty,

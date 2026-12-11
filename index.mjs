@@ -301,6 +301,14 @@ export const JoyClawAuthPlugin = async ({ client } = {}, options = {}) => {
               return { type: "failed", error: "请粘贴 JoyClaw-... 格式的 API Key" }
             }
 
+            if (ptKey && _pure.looksLikeJdWebPtKey(ptKey)) {
+              return {
+                type: "failed",
+                error:
+                  "可选 ptKey 栏不能填京东购物网页端 Cookie（app_open.../AAJ...），请留空（不影响正常对话）或改填 JoyClaw 客户端 32 位 ptKey",
+              }
+            }
+
             if (ptKey && !userId && !realName) {
               try {
                 const info = await fetchUserInfo(ptKey, fetchImpl, { signal })

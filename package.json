@@ -1,6 +1,6 @@
 {
   "name": "magpie-joyclaw-auth",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "JoyClaw (京东 JoyAI) provider plugin for magpie: daily check-in grants 10,000 points (valid same day, non-cumulative), local desktop import, ptKey auto-exchange, API Key sign-in, real-time points balance, and multi-account failover.",
   "type": "module",
   "main": "./index.mjs",
