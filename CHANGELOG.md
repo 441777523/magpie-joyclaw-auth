@@ -2,6 +2,22 @@
 
 All notable changes to **magpie-joyclaw-auth** are documented in this file.
 
+## [0.1.7] - 2026-12-13
+
+### Added
+- **Midnight 0-point auto-claim (Beijing Time `UTC+8`)**: `auth.usage` automatically triggers pure-HTTP `report-client-wakeup` once per Beijing day as soon as a 0-point balance is observed after midnight (with per-account deduplication, 5-minute failure cooldown, and cross-midnight reset), and `auth.loader().fetch` also auto-claims and retries once if the first post-midnight chat request hits `403/1058`.
+- **Stable account identity (`auth.same`)**: Added `auth.same(a, b)` matching by `uid` / `ptKey` / `apiKey` so renaming an account note (`accountId`) no longer creates duplicate entries.
+
+### Fixed
+- **Issue #2 / HTTP 200 `code: 0` missing key (`B0`)**: `exchangeApiKey()` and `fetchUserAmount()` now validate required `data` fields and key shape (`JoyClaw-...`) and return explicit errors instead of echoing upstream `"成功"` as a failure reason.
+- **Separate chat Key vs optional `ptKey` state (`B1`)**: Method 2 validates final `apiKey` shape and drops invalid/expired optional `ptKey` instead of persisting it; `readUsage()` distinguishes expired `ptKey` from expired chat API Key so an expired `ptKey` never marks a working chat account as signed out.
+- **Chat error classification & `Retry-After` preservation (`B5`, `B12`, `B4`)**: Normal `200` JSON completions containing words like `"insufficient"` and non-quota `403` permission errors are no longer misclassified as `429` insufficient points; true `429` responses preserve `Retry-After`; string business codes (`"401"`/`"403"`) and `HEAD`/`204`/`304` null-body responses are handled cleanly without throwing `TypeError`.
+- **SSE & non-streaming assembly hardening (`B2`, `B6`)**: Unexpected non-SSE responses (e.g. HTML/WAF pages) and empty SSE streams now return explicit `502` errors instead of synthetic empty `finish_reason: "stop"` completions; `sseToJson()` guards against `data: null` and aggregates multiple `choices` by index; streaming sanitizer drops trailing frames after `[DONE]` and only appends `[DONE]` when valid data was received.
+- **Check-in balance & status accuracy (`B7`)**: `runJoyClawCheckin()` separates observed balance delta from upstream `report-client-wakeup` record IDs, distinguishes network/503 errors from expired `ptKey`, and avoids fabricating balance numbers when follow-up balance queries lag or fail.
+- **Usage cache & display accuracy (`B8`)**: Cache keys now include `ptKey` and `accountId`, invalidate across Beijing midnight, deduplicate concurrent cold reads, honor `force`/`refresh` and `signal`, treat `null` points as unknown (not `0`), and keep tiny positive balances below `100%` used.
+- **Conservative multi-account import grouping (`B9`)**: `auth.import()` resolves UID via `userInfo` before grouping by stable `userId` or matching `ptKey`, keeping ambiguous files separate instead of stitching unrelated credentials.
+- **AbortSignal composition, logout guard, transport injection & model overrides (`B3`, `B11`, `B13`, `B14`)**: Added Node 20-compatible timeout + caller `AbortSignal` composition; `loader().fetch` returns `401` immediately on logout instead of falling back to stale snapshots; all upstream calls honor injected `fetchImpl`; `mergeLocalModels()` respects explicit `toolCall: false` and ignores non-positive token limits.
+
 ## [0.1.6] - 2026-12-11
 
 ### Fixed

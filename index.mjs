@@ -11,19 +11,37 @@ import {
 import { _pure } from "./src/pure.mjs"
 import { discoverLocalJoyClaw, exchangeApiKey, fetchUserAmount, fetchUserInfo } from "./src/api.mjs"
 import { joyclawFetch } from "./src/chat.mjs"
-import { cleanupLegacyTempInstances, runJoyClawCheckin } from "./src/checkin.mjs"
+import { beijingDayKey, cleanupLegacyTempInstances, runJoyClawCheckin } from "./src/checkin.mjs"
 
-export const _internal = { _pure, discoverLocalJoyClaw, cleanupLegacyTempInstances, runJoyClawCheckin }
+export const _internal = { _pure, discoverLocalJoyClaw, cleanupLegacyTempInstances, runJoyClawCheckin, beijingDayKey }
 
+const AUTO_CLAIM_FAIL_COOLDOWN_MS = 5 * 60 * 1000
 let legacyTempCleaned = false
 
 export const JoyClawAuthPlugin = async ({ client } = {}, options = {}) => {
   const fetchImpl = typeof options?.fetchImpl === "function" ? options.fetchImpl : fetch
+  const nowFn = typeof options?.now === "function" ? options.now : Date.now
   if (!legacyTempCleaned) {
     legacyTempCleaned = true
     cleanupLegacyTempInstances()
   }
-  const usageCache = new Map() // apiKey -> { at, value }
+  const usageCache = new Map() // usageKey -> { at, day, value }
+  const usageInFlight = new Map() // usageKey -> Promise
+  const autoClaimedDay = new Map() // accountKey -> "YYYY-MM-DD" (Beijing)
+  const autoClaimFailAt = new Map() // accountKey -> epoch ms
+  const autoClaimInFlight = new Map() // accountKey -> Promise
+
+  const accountKeyOf = (credential) =>
+    String(credential?.uid || credential?.ptKey || credential?.apiKey || "")
+
+  const usageCacheKeyOf = (credential) =>
+    `${credential?.apiKey || ""}|${credential?.ptKey || ""}|${credential?.accountId || ""}`
+
+  const clearUsageCacheFor = (apiKey) => {
+    for (const k of usageCache.keys()) {
+      if (k.startsWith(`${apiKey}|`)) usageCache.delete(k)
+    }
+  }
 
   const log = (message, level = "info") => {
     try {
@@ -33,7 +51,52 @@ export const JoyClawAuthPlugin = async ({ client } = {}, options = {}) => {
     }
   }
 
-  const readUsage = async (credential) => {
+  /**
+   * Automatically claim today's 10,000 points via pure HTTP as soon as a 0-point
+   * balance is observed after Beijing midnight (00:00). Deduplicated per account
+   * and bounded to once per Beijing day once claimed/done.
+   */
+  const tryAutoClaimToday = async (credential) => {
+    if (!credential?.apiKey || !credential?.ptKey) return null
+    const key = accountKeyOf(credential)
+    if (!key) return null
+    const today = beijingDayKey(nowFn())
+    if (autoClaimedDay.get(key) === today) return null
+
+    const lastFail = autoClaimFailAt.get(key)
+    if (lastFail && nowFn() - lastFail < AUTO_CLAIM_FAIL_COOLDOWN_MS) return null
+
+    const existing = autoClaimInFlight.get(key)
+    if (existing) return existing
+
+    const task = (async () => {
+      try {
+        const result = await runJoyClawCheckin(credential, { log, fetcher: fetchImpl })
+        if (result.outcome === "claimed" || result.outcome === "done") {
+          autoClaimedDay.set(key, today)
+          autoClaimFailAt.delete(key)
+          clearUsageCacheFor(credential.apiKey)
+          if (result.outcome === "claimed") {
+            log(`凌晨零积分自动续签成功：${credential.accountId || key}（${result.message}）`)
+          }
+        } else {
+          autoClaimFailAt.set(key, nowFn())
+        }
+        return result
+      } catch (err) {
+        autoClaimFailAt.set(key, nowFn())
+        log(`自动续签异常：${String(err?.message ?? err).slice(0, 120)}`, "warn")
+        return null
+      } finally {
+        autoClaimInFlight.delete(key)
+      }
+    })()
+
+    autoClaimInFlight.set(key, task)
+    return task
+  }
+
+  const readUsage = async (credential, { force = false, signal } = {}) => {
     if (!credential.ptKey) {
       return {
         ...(credential.accountId ? { user: credential.accountId } : {}),
@@ -49,31 +112,86 @@ export const JoyClawAuthPlugin = async ({ client } = {}, options = {}) => {
       }
     }
 
-    const hit = usageCache.get(credential.apiKey)
-    const ttl = hit?.value?.error ? USAGE_FAIL_TTL_MS : USAGE_CACHE_TTL_MS
-    if (hit && Date.now() - hit.at < ttl) return hit.value
-
-    let value
-    try {
-      const data = await fetchUserAmount(credential.apiKey, credential.ptKey, fetchImpl)
-      const pts = _pure.num(data?.availablePoints, undefined)
-      const windows = _pure.windowsOf(data)
-      value = {
-        ...(credential.accountId ? { user: credential.accountId } : {}),
-        plan: "JoyClaw",
-        ...(pts !== undefined ? { balance: `${_pure.formatPoints(pts)} 积分` } : {}),
-        windows,
-      }
-    } catch (error) {
-      value = {
-        error: String(error?.message ?? error).slice(0, 300),
-        windows: [],
-        ...(error?.signIn === "expired" ? { signIn: "expired" } : {}),
-      }
+    const cacheKey = usageCacheKeyOf(credential)
+    const today = beijingDayKey(nowFn())
+    if (!force) {
+      const hit = usageCache.get(cacheKey)
+      const ttl = hit?.value?.error ? USAGE_FAIL_TTL_MS : USAGE_CACHE_TTL_MS
+      if (hit && hit.day === today && nowFn() - hit.at < ttl) return hit.value
+      const pending = usageInFlight.get(cacheKey)
+      if (pending) return pending
     }
 
-    usageCache.set(credential.apiKey, { at: Date.now(), value })
-    return value
+    const task = (async () => {
+      let value
+      try {
+        let data = await fetchUserAmount(credential.apiKey, credential.ptKey, fetchImpl, { signal })
+        let pts = _pure.num(data?.availablePoints, undefined)
+        if (pts !== undefined && pts <= 0) {
+          const claimRes = await tryAutoClaimToday(credential)
+          if (claimRes?.outcome === "claimed") {
+            try {
+              data = await fetchUserAmount(credential.apiKey, credential.ptKey, fetchImpl, { signal })
+              pts = _pure.num(data?.availablePoints, pts)
+            } catch {
+              // keep previous data if re-fetch hiccups
+            }
+          }
+        }
+        const windows = _pure.windowsOf(data)
+        value = {
+          ...(credential.accountId ? { user: credential.accountId } : {}),
+          plan: "JoyClaw",
+          ...(pts !== undefined ? { balance: `${_pure.formatPoints(pts)} 积分` } : {}),
+          windows,
+        }
+      } catch (error) {
+        if (error?.signIn === "expired") {
+          // Separate ptKey expiry (points/check-in only) from chat API Key expiry
+          let ptKeyExpired = false
+          try {
+            const info = await fetchUserInfo(credential.ptKey, fetchImpl, { signal })
+            if (!info) ptKeyExpired = true
+          } catch (infoErr) {
+            if (infoErr?.signIn === "expired") ptKeyExpired = true
+          }
+          if (ptKeyExpired) {
+            value = {
+              ...(credential.accountId ? { user: credential.accountId } : {}),
+              plan: "JoyClaw",
+              windows: [
+                {
+                  name: "积分查询",
+                  used: 0,
+                  aside: true,
+                  display: "ptKey 已过期（对话仍可用，重填 ptKey 恢复查积分与签到）",
+                },
+              ],
+            }
+          } else {
+            value = {
+              error: String(error?.message ?? error).slice(0, 300),
+              windows: [],
+              signIn: "expired",
+            }
+          }
+        } else {
+          value = {
+            error: String(error?.message ?? error).slice(0, 300),
+            windows: [],
+          }
+        }
+      }
+
+      usageCache.set(cacheKey, { at: nowFn(), day: beijingDayKey(nowFn()), value })
+      return value
+    })()
+
+    if (!force) {
+      usageInFlight.set(cacheKey, task)
+      task.finally(() => usageInFlight.delete(cacheKey))
+    }
+    return task
   }
 
   return {
@@ -297,8 +415,8 @@ export const JoyClawAuthPlugin = async ({ client } = {}, options = {}) => {
               }
             }
 
-            if (!apiKey) {
-              return { type: "failed", error: "请粘贴 JoyClaw-... 格式的 API Key" }
+            if (!apiKey || !_pure.looksLikeJoyClawApiKey(apiKey)) {
+              return { type: "failed", error: "请粘贴有效的 JoyClaw-... 格式 API Key" }
             }
 
             if (ptKey && _pure.looksLikeJdWebPtKey(ptKey)) {
@@ -309,14 +427,21 @@ export const JoyClawAuthPlugin = async ({ client } = {}, options = {}) => {
               }
             }
 
-            if (ptKey && !userId && !realName) {
+            // Validate optional ptKey before storing; never silently persist an expired/invalid ptKey
+            if (ptKey) {
               try {
                 const info = await fetchUserInfo(ptKey, fetchImpl, { signal })
-                if (info?.userId) userId = String(info.userId)
-                if (info?.realName) realName = String(info.realName)
+                if (info) {
+                  if (info.userId) userId = String(info.userId)
+                  if (info.realName) realName = String(info.realName)
+                } else {
+                  log("可选 ptKey 未能验证身份，已忽略该 ptKey（仅保存 API Key 对话凭证）", "warn")
+                  ptKey = ""
+                }
               } catch (e) {
                 if (signal?.aborted) return { type: "failed", error: "已取消登录" }
-                log(`可选 ptKey 校验跳过：${e?.message ?? e}`, "warn")
+                log(`可选 ptKey 校验失败，已忽略该 ptKey（仅保存 API Key 对话凭证）：${e?.message ?? e}`, "warn")
+                ptKey = ""
               }
             }
 
@@ -346,23 +471,59 @@ export const JoyClawAuthPlugin = async ({ client } = {}, options = {}) => {
           return [{ type: "failed", error: "未提供可导入的 JoyClaw 配置文件" }]
         }
 
-        // Parse each uploaded file; merge complementary files of the same account (e.g. team-auth.json + team-user.json + models.json)
-        const parsedList = list.map((t) => _pure.parseCredentialInput(t))
-        const grouped = []
-        const mergeTarget = { apiKey: "", ptKey: "", userId: "", realName: "" }
-        let distinctPtKeys = new Set(parsedList.map((p) => p.ptKey).filter(Boolean))
-        let distinctApiKeys = new Set(parsedList.map((p) => p.apiKey).filter(Boolean))
-
-        if (distinctPtKeys.size <= 1 && distinctApiKeys.size <= 1) {
-          for (const p of parsedList) {
-            if (!mergeTarget.apiKey && p.apiKey) mergeTarget.apiKey = p.apiKey
-            if (!mergeTarget.ptKey && p.ptKey) mergeTarget.ptKey = p.ptKey
-            if (!mergeTarget.userId && p.userId) mergeTarget.userId = p.userId
-            if (!mergeTarget.realName && p.realName) mergeTarget.realName = p.realName
+        // Resolve real UID via userInfo first for any ptKey-bearing file missing userId,
+        // then group conservatively by stable identity:
+        // - Files sharing the same explicit userId (with non-conflicting keys) merge together.
+        // - Files sharing the exact same ptKey (with non-conflicting userId/apiKey) merge together.
+        // - Ambiguous files without a shared userId or ptKey are NEVER blindly stitched together.
+        const parsedList = []
+        for (const text of list) {
+          const p = _pure.parseCredentialInput(text)
+          let resolved = {
+            apiKey: p.apiKey,
+            ptKey: p.ptKey,
+            userId: p.userId,
+            realName: p.realName,
+            infoError: null,
           }
-          grouped.push(mergeTarget)
-        } else {
-          for (const p of parsedList) grouped.push(p)
+          if (resolved.ptKey && (!resolved.userId || !resolved.realName)) {
+            try {
+              const info = await fetchUserInfo(resolved.ptKey, fetchImpl, { signal })
+              if (info?.userId) resolved.userId = String(info.userId)
+              if (info?.realName) resolved.realName = String(info.realName)
+            } catch (e) {
+              resolved.infoError = String(e?.message ?? e)
+            }
+          }
+          parsedList.push(resolved)
+        }
+
+        const grouped = []
+        for (const p of parsedList) {
+          let targetGroup = null
+          if (p.userId) {
+            targetGroup = grouped.find(
+              (g) =>
+                g.userId === p.userId &&
+                (!p.ptKey || !g.ptKey || g.ptKey === p.ptKey) &&
+                (!p.apiKey || !g.apiKey || g.apiKey === p.apiKey)
+            )
+          } else if (p.ptKey) {
+            targetGroup = grouped.find(
+              (g) =>
+                g.ptKey === p.ptKey &&
+                (!p.apiKey || !g.apiKey || g.apiKey === p.apiKey)
+            )
+          }
+          if (targetGroup) {
+            if (!targetGroup.apiKey && p.apiKey) targetGroup.apiKey = p.apiKey
+            if (!targetGroup.ptKey && p.ptKey) targetGroup.ptKey = p.ptKey
+            if (!targetGroup.userId && p.userId) targetGroup.userId = p.userId
+            if (!targetGroup.realName && p.realName) targetGroup.realName = p.realName
+            if (!targetGroup.infoError && p.infoError) targetGroup.infoError = p.infoError
+          } else {
+            grouped.push({ ...p })
+          }
         }
 
         const results = []
@@ -379,10 +540,11 @@ export const JoyClawAuthPlugin = async ({ client } = {}, options = {}) => {
           let userId = item.userId
           let realName = item.realName
           if (ptKey) {
+            if (item.infoError) {
+              results.push({ type: "failed", error: item.infoError, accountId: realName || userId || undefined })
+              continue
+            }
             try {
-              const info = await fetchUserInfo(ptKey, fetchImpl, { signal })
-              if (info?.userId) userId = String(info.userId)
-              if (info?.realName) realName = String(info.realName)
               if (!apiKey || !_pure.looksLikeJoyClawApiKey(apiKey)) {
                 apiKey = _pure.normalizeApiKey(await exchangeApiKey(ptKey, fetchImpl, { signal }))
               }
@@ -391,8 +553,8 @@ export const JoyClawAuthPlugin = async ({ client } = {}, options = {}) => {
               continue
             }
           }
-          if (!apiKey) {
-            results.push({ type: "failed", error: "未能换取 JoyClaw API Key", accountId: realName || userId || undefined })
+          if (!apiKey || !_pure.looksLikeJoyClawApiKey(apiKey)) {
+            results.push({ type: "failed", error: "未能获取有效的 JoyClaw-... API Key", accountId: realName || userId || undefined })
             continue
           }
           const accountId = realName || userId || `JoyClaw ${apiKey.slice(-6)}`
@@ -409,6 +571,15 @@ export const JoyClawAuthPlugin = async ({ client } = {}, options = {}) => {
         return results
       },
 
+      same(a, b) {
+        const ca = _pure.credentialOf(a)
+        const cb = _pure.credentialOf(b)
+        if (!ca || !cb) return false
+        if (ca.uid && cb.uid) return ca.uid === cb.uid
+        if (ca.ptKey && cb.ptKey) return ca.ptKey === cb.ptKey
+        return ca.apiKey === cb.apiKey
+      },
+
       async loader(getAuth) {
         const auth = await getAuth()
         const credential = _pure.credentialOf(auth)
@@ -419,26 +590,55 @@ export const JoyClawAuthPlugin = async ({ client } = {}, options = {}) => {
           apiKey: "joyclaw-managed",
           async fetch(input, init) {
             const fresh = await getAuth()
-            const current = _pure.credentialOf(fresh) ?? credential
-            return joyclawFetch({ input, init, apiKey: current.apiKey })
+            const current = _pure.credentialOf(fresh)
+            if (!current) {
+              return new Response(
+                JSON.stringify({
+                  error: { message: "JoyClaw 账号已登出或凭据已移除，请重新登录", type: "authentication_error" },
+                }),
+                {
+                  status: 401,
+                  headers: {
+                    "content-type": "application/json; charset=utf-8",
+                    "X-Magpie-Sign-In": "expired",
+                  },
+                }
+              )
+            }
+            const res = await joyclawFetch({ input, init, apiKey: current.apiKey, fetcher: fetchImpl })
+            if (res.status === 429 && current.ptKey) {
+              const claimRes = await tryAutoClaimToday(current)
+              if (claimRes?.outcome === "claimed") {
+                return joyclawFetch({ input, init, apiKey: current.apiKey, fetcher: fetchImpl })
+              }
+            }
+            return res
           },
         }
       },
 
-      async usage(getAuth) {
+      async usage(getAuth, ctx = {}) {
         const auth = await getAuth()
         const credential = _pure.credentialOf(auth)
         if (!credential) return { error: "未登录", windows: [] }
-        return readUsage(credential)
+        return readUsage(credential, {
+          force: Boolean(ctx?.force || ctx?.refresh),
+          signal: ctx?.signal,
+        })
       },
 
-      async checkin(getAuth) {
+      async checkin(getAuth, ctx = {}) {
         const auth = await getAuth()
         const credential = _pure.credentialOf(auth)
         if (!credential) return { outcome: "failed", message: "未登录" }
-        const result = await runJoyClawCheckin(credential, { log })
+        const result = await runJoyClawCheckin(credential, { log, fetcher: fetchImpl, signal: ctx?.signal })
         if (result.outcome === "claimed" || result.outcome === "done") {
-          usageCache.delete(credential.apiKey)
+          const key = accountKeyOf(credential)
+          if (key) {
+            autoClaimedDay.set(key, beijingDayKey(nowFn()))
+            autoClaimFailAt.delete(key)
+          }
+          clearUsageCacheFor(credential.apiKey)
         }
         return result
       },

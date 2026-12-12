@@ -488,3 +488,306 @@ test("parseCredentialInput prioritizes PT_KEY over unrelated gateway token and M
   assert.equal(badOpt.type, "failed")
   assert.match(badOpt.error, /app_open/)
 })
+
+test("runJoyClawCheckin uses observed balance delta when wakeup returns a record ID", async () => {
+  let amountCalls = 0
+  const mockFetch = async (url) => {
+    if (String(url).includes("getUserAmount")) {
+      amountCalls++
+      const pts = amountCalls === 1 ? "0.00" : "10000.00"
+      return new Response(JSON.stringify({ code: 0, data: { availablePoints: pts } }), { status: 200 })
+    }
+    if (String(url).includes("userInfo")) {
+      return new Response(JSON.stringify({ code: 0, data: { userId: "u123", userName: "tester" } }), { status: 200 })
+    }
+    if (String(url).includes("report-client-wakeup")) {
+      return new Response(JSON.stringify({ code: 0, msg: "成功", data: 523900 }), { status: 200 })
+    }
+    throw new Error(`Unexpected URL: ${url}`)
+  }
+
+  const res = await runJoyClawCheckin(
+    { apiKey: "JoyClaw-test", ptKey: "ptk_abc", accountId: "主号" },
+    { fetcher: mockFetch }
+  )
+  assert.equal(res.outcome, "claimed")
+  assert.equal(res.credit, 10000)
+  assert.match(res.message, /\+10000/)
+  assert.doesNotMatch(res.message, /523900/)
+})
+
+test("auth.usage auto-claims once per Beijing day when balance hits 0 and resets after midnight", async () => {
+  let fakeNow = Date.parse("2026-12-13T00:01:00+08:00")
+  let balance = 0
+  let wakeupCalls = 0
+
+  const mockFetch = async (url) => {
+    if (String(url).includes("getUserAmount")) {
+      return new Response(JSON.stringify({ code: 0, data: { availablePoints: balance.toFixed(2) } }), { status: 200 })
+    }
+    if (String(url).includes("userInfo")) {
+      return new Response(JSON.stringify({ code: 0, data: { userId: "u_auto", userName: "tester" } }), { status: 200 })
+    }
+    if (String(url).includes("report-client-wakeup")) {
+      wakeupCalls++
+      balance = 10000
+      return new Response(JSON.stringify({ code: 0, msg: "成功", data: 523910 + wakeupCalls }), { status: 200 })
+    }
+    throw new Error(`Unexpected URL: ${url}`)
+  }
+
+  const plugin = await JoyClawAuthPlugin({}, { fetchImpl: mockFetch, now: () => fakeNow })
+  const getAuth = async () => ({
+    type: "oauth",
+    access: "JoyClaw-auto-1",
+    ptKey: "82C8E936CCB0112233445566778899AA",
+    uid: "u_auto",
+    accountId: "主号",
+  })
+
+  // 00:01 Beijing time: balance is 0 -> auto-claims and immediately reports 10000
+  const u1 = await plugin.auth.usage(getAuth)
+  assert.equal(wakeupCalls, 1)
+  assert.equal(u1.balance, "10000 积分")
+
+  // Same day 15:00: user spent all points (balance=0) -> should NOT call wakeup again today
+  fakeNow = Date.parse("2026-12-13T15:00:00+08:00")
+  balance = 0
+  const u2 = await plugin.auth.usage(getAuth)
+  assert.equal(wakeupCalls, 1)
+  assert.equal(u2.balance, "0 积分")
+
+  // Next day 00:01 Beijing time: balance reset to 0 -> auto-claims again
+  fakeNow = Date.parse("2026-12-14T00:01:00+08:00")
+  balance = 0
+  const u3 = await plugin.auth.usage(getAuth)
+  assert.equal(wakeupCalls, 2)
+  assert.equal(u3.balance, "10000 积分")
+})
+
+test("auth.loader fetch auto-claims and retries once when hitting 403/1058 after midnight reset", async () => {
+  let fakeNow = Date.parse("2026-12-13T00:00:05+08:00")
+  let balance = 0
+  let chatCalls = 0
+  let wakeupCalls = 0
+
+  const mockFetch = async (url) => {
+    if (String(url).includes("/chat/completions")) {
+      chatCalls++
+      if (balance <= 0) {
+        return new Response(JSON.stringify({ code: 1058, msg: "积分不足" }), {
+          status: 403,
+          headers: { "content-type": "application/json" },
+        })
+      }
+      return new Response('data: {"id":"c1","choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n', {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+      })
+    }
+    if (String(url).includes("getUserAmount")) {
+      return new Response(JSON.stringify({ code: 0, data: { availablePoints: balance.toFixed(2) } }), { status: 200 })
+    }
+    if (String(url).includes("userInfo")) {
+      return new Response(JSON.stringify({ code: 0, data: { userId: "u_chat", userName: "tester" } }), { status: 200 })
+    }
+    if (String(url).includes("report-client-wakeup")) {
+      wakeupCalls++
+      balance = 10000
+      return new Response(JSON.stringify({ code: 0, msg: "成功", data: 523999 }), { status: 200 })
+    }
+    throw new Error(`Unexpected URL: ${url}`)
+  }
+
+  const plugin = await JoyClawAuthPlugin({}, { fetchImpl: mockFetch, now: () => fakeNow })
+  const getAuth = async () => ({
+    type: "oauth",
+    access: "JoyClaw-chat-1",
+    ptKey: "82C8E936CCB0112233445566778899AA",
+    uid: "u_chat",
+    accountId: "主号",
+  })
+
+  const loaded = await plugin.auth.loader(getAuth)
+  const res = await loaded.fetch("https://agentrs.jd.com/api/saas/openai-u/v1/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({ model: "DeepSeek-V4-Flash", messages: [{ role: "user", content: "hi" }], stream: true }),
+  })
+  assert.equal(res.status, 200)
+  assert.equal(wakeupCalls, 1)
+  assert.equal(chatCalls, 2)
+})
+
+test("B0: exchangeApiKey and fetchUserAmount never echo '成功' when code=0 but data is missing", async () => {
+  const emptySuccessFetch = async () =>
+    new Response(JSON.stringify({ code: 0, msg: "成功", data: null }), { status: 200 })
+
+  const plugin = await JoyClawAuthPlugin({}, { fetchImpl: emptySuccessFetch })
+  const res = await plugin.auth.methods[1].authorize({ ptKey: "82C8E936CCB0112233445566778899AA" })
+  assert.equal(res.type, "failed")
+  assert.notEqual(res.error, "成功")
+  assert.match(res.error, /缺少可用 API Key/)
+})
+
+test("B1: Method 2 drops expired optional ptKey instead of persisting it and readUsage separates ptKey expiry from chat Key", async () => {
+  const mockFetch = async (url) => {
+    if (String(url).includes("userInfo")) {
+      return new Response(JSON.stringify({ code: 401, msg: "账号未登录" }), { status: 200 })
+    }
+    if (String(url).includes("getUserAmount")) {
+      return new Response(JSON.stringify({ code: 401, msg: "账号未登录" }), { status: 200 })
+    }
+    throw new Error(`Unexpected URL: ${url}`)
+  }
+
+  const plugin = await JoyClawAuthPlugin({}, { fetchImpl: mockFetch })
+  const saved = await plugin.auth.methods[2].authorize({
+    apiKey: "JoyClaw-valid-chat-key-1234",
+    ptKey: "82C8E936CCB0112233445566778899AA",
+  })
+  assert.equal(saved.type, "success")
+  assert.equal(saved.access, "JoyClaw-valid-chat-key-1234")
+  assert.equal(saved.ptKey, undefined)
+
+  // Existing account whose ptKey later expired should NOT be marked signIn:"expired"
+  const usage = await plugin.auth.usage(async () => ({
+    type: "oauth",
+    access: "JoyClaw-valid-chat-key-1234",
+    ptKey: "82C8E936CCB0112233445566778899AA",
+    accountId: "主号",
+  }))
+  assert.equal(usage.signIn, undefined)
+  assert.match(usage.windows[0].display, /ptKey 已过期/)
+})
+
+test("B2+B4+B5+B6+B12: chat rejects HTML/empty SSE, handles data:null/multi-choice, preserves Retry-After and 204/403", async () => {
+  // Normal 200 JSON containing the word "insufficient" must NOT be misclassified as 429
+  const normalReply = await joyclawFetch({
+    input: "https://agentrs.jd.com/api/saas/openai-u/v1/chat/completions",
+    init: { method: "POST", body: JSON.stringify({ model: "DeepSeek-V4-Flash", messages: [], stream: false }) },
+    apiKey: "JoyClaw-test",
+    fetcher: async () =>
+      new Response(
+        JSON.stringify({ choices: [{ index: 0, message: { role: "assistant", content: "insufficient evidence" } }] }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      ),
+  })
+  assert.equal(normalReply.status, 200)
+
+  // Non-quota 403 stays 403 (not mapped to 429)
+  const perm403 = await joyclawFetch({
+    input: "https://agentrs.jd.com/api/saas/openai-u/v1/chat/completions",
+    init: { method: "POST", body: JSON.stringify({ model: "DeepSeek-V4-Flash", messages: [], stream: true }) },
+    apiKey: "JoyClaw-test",
+    fetcher: async () =>
+      new Response(JSON.stringify({ code: 403, msg: "model forbidden" }), {
+        status: 403,
+        headers: { "content-type": "application/json" },
+      }),
+  })
+  assert.equal(perm403.status, 403)
+
+  // True 429 preserves Retry-After
+  const rate429 = await joyclawFetch({
+    input: "https://agentrs.jd.com/api/saas/openai-u/v1/chat/completions",
+    init: { method: "POST", body: JSON.stringify({ model: "DeepSeek-V4-Flash", messages: [], stream: true }) },
+    apiKey: "JoyClaw-test",
+    fetcher: async () =>
+      new Response(JSON.stringify({ error: { message: "rate limited" } }), {
+        status: 429,
+        headers: { "content-type": "application/json", "retry-after": "45" },
+      }),
+  })
+  assert.equal(rate429.status, 429)
+  assert.equal(rate429.headers.get("retry-after"), "45")
+
+  // HTML 200 on non-streaming chat returns 502 instead of fake empty completion
+  const htmlRes = await joyclawFetch({
+    input: "https://agentrs.jd.com/api/saas/openai-u/v1/chat/completions",
+    init: { method: "POST", body: JSON.stringify({ model: "DeepSeek-V4-Flash", messages: [], stream: false }) },
+    apiKey: "JoyClaw-test",
+    fetcher: async () => new Response("<html><body>WAF</body></html>", { status: 200, headers: { "content-type": "text/html" } }),
+  })
+  assert.equal(htmlRes.status, 502)
+
+  // Empty SSE stream returns 502 instead of fake finish_reason:stop
+  const emptySseRes = await joyclawFetch({
+    input: "https://agentrs.jd.com/api/saas/openai-u/v1/chat/completions",
+    init: { method: "POST", body: JSON.stringify({ model: "DeepSeek-V4-Flash", messages: [], stream: false }) },
+    apiKey: "JoyClaw-test",
+    fetcher: async () => new Response("data: [DONE]\n\n", { status: 200, headers: { "content-type": "text/event-stream" } }),
+  })
+  assert.equal(emptySseRes.status, 502)
+
+  // HEAD / 204 null-body does not throw TypeError
+  const noContent = await joyclawFetch({
+    input: "https://agentrs.jd.com/api/saas/openai-u/v1/models",
+    init: { method: "HEAD" },
+    apiKey: "JoyClaw-test",
+    fetcher: async () => new Response(null, { status: 204, headers: { "content-type": "application/json" } }),
+  })
+  assert.equal(noContent.status, 204)
+
+  // sseToJson tolerates data: null and preserves multiple choices
+  const assembled = _pure.sseToJson([
+    "data: null",
+    'data: {"id":"c1","choices":[{"index":0,"delta":{"content":"A"}},{"index":1,"delta":{"content":"B"}}]}',
+    'data: {"choices":[{"index":0,"delta":{"content":"1"},"finish_reason":"stop"},{"index":1,"delta":{"content":"2"},"finish_reason":"stop"}]}',
+  ])
+  assert.equal(assembled.choices.length, 2)
+  assert.equal(assembled.choices[0].message.content, "A1")
+  assert.equal(assembled.choices[1].message.content, "B2")
+})
+
+test("B8+B9+B10+B11+B14: positive tiny balance <100%, import keeps ambiguous files separate, auth.same, loader logout 401, toolCall:false", async () => {
+  // B8: tiny positive balance must not show used=100, and null availablePoints is undefined (not 0)
+  const tiny = _pure.windowsOf({ availablePoints: 0.4 })
+  assert.equal(tiny[0].used < 100, true)
+  assert.deepEqual(_pure.windowsOf({ availablePoints: null }), [])
+
+  // B14: explicit toolCall: false is respected and <=0 limits fall back
+  const merged = _pure.mergeLocalModels([{ id: "Custom-X", contextWindow: 0, maxTokens: -1, toolCall: false }])
+  assert.equal(merged["Custom-X"].capabilities.toolcall, false)
+  assert.equal(merged["Custom-X"].limit.context, 256_000)
+
+  // B9: ambiguous files without shared UID/ptKey are imported separately (never stitched)
+  const mockFetch = async (url) => {
+    if (String(url).includes("userInfo")) {
+      return new Response(JSON.stringify({ code: 0, data: { userId: "uid_A", realName: "A" } }), { status: 200 })
+    }
+    if (String(url).includes("getJoyClawUserApiKey")) {
+      return new Response(JSON.stringify({ code: 0, data: "JoyClaw-from-A-1234" }), { status: 200 })
+    }
+    throw new Error(`Unexpected URL: ${url}`)
+  }
+  const plugin = await JoyClawAuthPlugin({}, { fetchImpl: mockFetch })
+  const imported = await plugin.auth.import([
+    JSON.stringify({ token: "82C8E936CCB0112233445566778899AA" }),
+    JSON.stringify({ providers: { "custom-ai-api-jdcloud-com": { apiKey: "JoyClaw-from-B-5678" } } }),
+  ])
+  assert.equal(imported.length, 2)
+  assert.equal(imported[0].access, "JoyClaw-from-A-1234")
+  assert.equal(imported[1].access, "JoyClaw-from-B-5678")
+
+  // B10: auth.same ignores accountId rename
+  assert.equal(
+    plugin.auth.same(
+      { access: "JoyClaw-same-1234", uid: "u1", accountId: "旧备注" },
+      { access: "JoyClaw-same-1234", uid: "u1", accountId: "新备注" }
+    ),
+    true
+  )
+
+  // B11: loader.fetch returns 401 when account is logged out instead of using stale snapshot
+  let signedIn = true
+  const loaded = await plugin.auth.loader(async () =>
+    signedIn ? { access: "JoyClaw-live-1234" } : null
+  )
+  signedIn = false
+  const logoutRes = await loaded.fetch("https://agentrs.jd.com/api/saas/openai-u/v1/chat/completions", {
+    method: "POST",
+    body: "{}",
+  })
+  assert.equal(logoutRes.status, 401)
+  assert.equal(logoutRes.headers.get("x-magpie-sign-in"), "expired")
+})

@@ -121,30 +121,59 @@ export function discoverLocalJoyClaw() {
   return null
 }
 
-function makeSignal(timeoutMs, callerSignal) {
-  const timer = AbortSignal.timeout(timeoutMs)
-  if (!callerSignal) return timer
-  return typeof AbortSignal.any === "function" ? AbortSignal.any([timer, callerSignal]) : callerSignal
+/**
+ * Combine a timeout signal with an optional caller AbortSignal.
+ * Uses AbortSignal.any when available, with a Node 20-compatible fallback that
+ * preserves both timeout and caller cancellation.
+ */
+export function makeAbortSignal(timeoutMs, callerSignal) {
+  if (!callerSignal) return { signal: AbortSignal.timeout(timeoutMs), cleanup: () => {} }
+  if (typeof AbortSignal.any === "function") {
+    return { signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), callerSignal]), cleanup: () => {} }
+  }
+  const ac = new AbortController()
+  const onAbort = () => ac.abort(callerSignal.reason)
+  if (callerSignal.aborted) {
+    ac.abort(callerSignal.reason)
+    return { signal: ac.signal, cleanup: () => {} }
+  }
+  callerSignal.addEventListener("abort", onAbort, { once: true })
+  const timer = setTimeout(() => {
+    ac.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"))
+  }, timeoutMs)
+  if (typeof timer.unref === "function") timer.unref()
+  return {
+    signal: ac.signal,
+    cleanup: () => {
+      clearTimeout(timer)
+      callerSignal.removeEventListener("abort", onAbort)
+    },
+  }
 }
 
 async function getJson(url, headers, fetcher = fetch, signal) {
-  const res = await fetcher(url, {
-    method: "GET",
-    headers: {
-      accept: "application/json",
-      "user-agent": CLIENT_UA,
-      ...headers,
-    },
-    signal: makeSignal(20_000, signal),
-  })
-  const text = await res.text()
-  let json = null
+  const { signal: combined, cleanup } = makeAbortSignal(20_000, signal)
   try {
-    json = JSON.parse(text)
-  } catch {
-    json = null
+    const res = await fetcher(url, {
+      method: "GET",
+      headers: {
+        accept: "application/json",
+        "user-agent": CLIENT_UA,
+        ...headers,
+      },
+      signal: combined,
+    })
+    const text = await res.text()
+    let json = null
+    try {
+      json = JSON.parse(text)
+    } catch {
+      json = null
+    }
+    return { status: res.status, json, text }
+  } finally {
+    cleanup()
   }
-  return { status: res.status, json, text }
 }
 
 /**
@@ -181,7 +210,23 @@ export async function exchangeApiKey(ptKey, fetcher = fetch, { signal } = {}) {
   if (isAuthExpired(r)) {
     throw ptKeyExpiredError(ptKey, r.status === 200 ? 401 : r.status)
   }
-  if (r.json?.code === 0 && r.json?.data) return String(r.json.data).trim()
+  if (r.json?.code === 0 || r.json?.code === "0") {
+    const rawData = r.json?.data
+    const candidate =
+      typeof rawData === "string"
+        ? rawData.trim()
+        : rawData && typeof rawData === "object"
+          ? String(rawData.apiKey ?? rawData.key ?? rawData.access ?? "").trim()
+          : ""
+    if (candidate && _pure.looksLikeJoyClawApiKey(candidate)) {
+      return candidate
+    }
+    throw new Error(
+      candidate
+        ? `换取 JoyClaw API Key 失败：上游返回的 Key 格式异常（非 JoyClaw-...）`
+        : "换取 JoyClaw API Key 失败：上游返回成功但缺少可用 API Key（请确认该账号已在 JoyClaw 开通使用权限或重新登录）"
+    )
+  }
   throw new Error(r.json?.msg || `换取 JoyClaw API Key 失败（HTTP ${r.status}）`)
 }
 
@@ -211,7 +256,10 @@ export async function fetchUserAmount(apiKey, ptKey, fetcher = fetch, { signal }
       signIn: "expired",
     })
   }
-  if (r.json?.code === 0 && r.json?.data) return r.json.data
+  if (r.json?.code === 0 || r.json?.code === "0") {
+    if (r.json?.data && typeof r.json.data === "object") return r.json.data
+    throw new Error("查询 JoyClaw 积分失败：上游返回成功但缺少积分数据（data 为空）")
+  }
   throw new Error(r.json?.msg || `查询 JoyClaw 积分失败（HTTP ${r.status}）`)
 }
 
@@ -222,7 +270,8 @@ export async function fetchUserAmount(apiKey, ptKey, fetcher = fetch, { signal }
  */
 export async function reportClientWakeup(
   { ptKey, userId = "", userName = "", deviceNo = "", joyclawVersion = CLIENT_VERSION } = {},
-  fetcher = fetch
+  fetcher = fetch,
+  { signal } = {}
 ) {
   const pin = [userId, userName]
     .map((v) => String(v ?? "").trim())
@@ -245,13 +294,20 @@ export async function reportClientWakeup(
     ...(deviceNo ? { deviceNo } : {}),
   }
 
-  const res = await fetcher(CLIENT_WAKEUP_URL, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(30_000),
-  })
-  const text = await res.text()
+  const { signal: combined, cleanup } = makeAbortSignal(30_000, signal)
+  let res
+  let text
+  try {
+    res = await fetcher(CLIENT_WAKEUP_URL, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal: combined,
+    })
+    text = await res.text()
+  } finally {
+    cleanup()
+  }
   let json = null
   try {
     json = JSON.parse(text)

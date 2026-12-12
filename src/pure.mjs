@@ -3,6 +3,9 @@ import { API_URL, DAILY_GRANT_POINTS, NPM, STATIC_MODELS } from "./constants.mjs
 const round = (n) => Math.round(n * 100) / 100
 
 function num(value, fallback) {
+  if (value === null || value === undefined || value === "" || typeof value === "boolean") {
+    return fallback
+  }
   const n = typeof value === "string" && value.trim() !== "" ? Number(value.trim()) : Number(value)
   return Number.isFinite(n) ? n : fallback
 }
@@ -234,6 +237,11 @@ function staticModels(base = {}) {
   return out
 }
 
+function positiveNum(value, fallback) {
+  const n = num(value, undefined)
+  return n !== undefined && n > 0 ? n : fallback
+}
+
 function mergeLocalModels(localModels = [], base = {}) {
   const out = staticModels(base)
   const knownById = new Map(STATIC_MODELS.map((m) => [m.id, m]))
@@ -241,10 +249,18 @@ function mergeLocalModels(localModels = [], base = {}) {
     const id = typeof row?.id === "string" ? row.id.trim() : ""
     if (!id) continue
     const known = knownById.get(id)
-    const context = num(row.contextWindow ?? row.context_length, known?.context ?? 256_000)
-    const output = num(row.maxTokens ?? row.max_output_tokens, known?.output ?? 65_536)
-    const vision = known ? known.vision : Array.isArray(row.input) && row.input.includes("image")
-    const reasoning = known ? known.reasoning : !!row.reasoning
+    const context = positiveNum(row.contextWindow ?? row.context_length, known?.context ?? 256_000)
+    const output = positiveNum(row.maxTokens ?? row.max_output_tokens, known?.output ?? 65_536)
+    const vision =
+      typeof row.vision === "boolean"
+        ? row.vision
+        : Array.isArray(row.input)
+          ? row.input.includes("image")
+          : (known?.vision ?? false)
+    const reasoning =
+      typeof row.reasoning === "boolean" ? row.reasoning : (known?.reasoning ?? false)
+    const toolCallRaw = row.toolCall ?? row.toolcall
+    const toolCall = typeof toolCallRaw === "boolean" ? toolCallRaw : (known?.toolCall ?? true)
     out[id] = modelShape(
       {
         id,
@@ -253,7 +269,7 @@ function mergeLocalModels(localModels = [], base = {}) {
         output,
         vision,
         reasoning,
-        toolCall: true,
+        toolCall,
       },
       base
     )
@@ -285,7 +301,8 @@ function windowsOf(amountData) {
 
   if (pts <= DAILY_GRANT_POINTS) {
     const consumed = round(Math.max(0, DAILY_GRANT_POINTS - pts))
-    const used = round(Math.max(0, Math.min(100, (consumed / DAILY_GRANT_POINTS) * 100)))
+    const rawUsed = round(Math.max(0, Math.min(100, (consumed / DAILY_GRANT_POINTS) * 100)))
+    const used = pts > 0 && rawUsed >= 100 ? 99.99 : rawUsed
     return [
       {
         name: "可用积分",
@@ -402,77 +419,126 @@ function sanitizeSseEvent(evt) {
 
 /**
  * Assemble sanitized SSE events into a standard non-streaming OpenAI chat.completion object.
+ * Returns null if no valid JSON completion chunk was observed (empty stream / HTML / garbage).
  */
 function sseToJson(events, fallbackModel = "JoyAI-1.3T") {
   let id = ""
   let model = ""
   let created = 0
-  let content = ""
-  let reasoning = ""
-  let finish = ""
   let usage = null
-  const toolCalls = []
+  let validChunks = 0
+  const choiceMap = new Map()
+
+  const ensureChoice = (index) => {
+    const idx = Number.isInteger(index) && index >= 0 ? index : 0
+    if (!choiceMap.has(idx)) {
+      choiceMap.set(idx, {
+        index: idx,
+        content: "",
+        reasoning: "",
+        finish: "",
+        toolCalls: [],
+      })
+    }
+    return choiceMap.get(idx)
+  }
 
   for (const evt of events) {
-    const dataLine = String(evt)
-      .split(/\r?\n/)
-      .find((l) => l.startsWith("data:"))
-    if (!dataLine) continue
-    const raw = dataLine.slice(5).trim()
-    if (!raw || raw === "[DONE]") continue
-    let j
-    try {
-      j = JSON.parse(raw)
-    } catch {
-      const fixed = tryRepairJson(raw)
-      if (!fixed) continue
-      j = JSON.parse(fixed)
-    }
-    if (j.id) id = j.id
-    if (j.model) model = j.model
-    if (j.created) created = j.created
-    if (j.usage) usage = j.usage
-    const ch = (j.choices || [])[0]
-    if (!ch) continue
-    if (ch.finish_reason) finish = ch.finish_reason
-    const d = ch.delta || {}
-    if (d.content) content += d.content
-    if (d.reasoning_content) reasoning += d.reasoning_content
-    if (Array.isArray(d.tool_calls)) {
-      for (const tc of d.tool_calls) {
-        const i = tc.index || 0
-        toolCalls[i] = toolCalls[i] || {
-          id: "",
-          type: "function",
-          function: { name: "", arguments: "" },
+    const lines = String(evt).split(/\r?\n/)
+    for (const line of lines) {
+      if (!line.startsWith("data:")) continue
+      const raw = line.slice(5).trim()
+      if (!raw || raw === "[DONE]") continue
+      let j
+      try {
+        j = JSON.parse(raw)
+      } catch {
+        const fixed = tryRepairJson(raw)
+        if (!fixed) continue
+        try {
+          j = JSON.parse(fixed)
+        } catch {
+          continue
         }
-        if (tc.id) toolCalls[i].id = tc.id
-        if (tc.function?.name) toolCalls[i].function.name += tc.function.name
-        if (tc.function?.arguments) toolCalls[i].function.arguments += tc.function.arguments
+      }
+      if (!j || typeof j !== "object" || Array.isArray(j)) continue
+      validChunks++
+      if (j.id) id = j.id
+      if (j.model) model = j.model
+      if (j.created) created = j.created
+      if (j.usage) usage = j.usage
+      const list = Array.isArray(j.choices) ? j.choices : []
+      for (let pos = 0; pos < list.length; pos++) {
+        const ch = list[pos]
+        if (!ch || typeof ch !== "object") continue
+        const state = ensureChoice(typeof ch.index === "number" ? ch.index : pos)
+        if (ch.finish_reason) state.finish = ch.finish_reason
+        const d = ch.delta && typeof ch.delta === "object" ? ch.delta : {}
+        if (typeof d.content === "string") state.content += d.content
+        if (typeof d.reasoning_content === "string") state.reasoning += d.reasoning_content
+        if (Array.isArray(d.tool_calls)) {
+          for (const tc of d.tool_calls) {
+            if (!tc || typeof tc !== "object") continue
+            const i = Number.isInteger(tc.index) && tc.index >= 0 ? tc.index : 0
+            state.toolCalls[i] = state.toolCalls[i] || {
+              id: "",
+              type: "function",
+              function: { name: "", arguments: "" },
+            }
+            if (tc.id) state.toolCalls[i].id = tc.id
+            if (tc.function?.name) state.toolCalls[i].function.name += tc.function.name
+            if (tc.function?.arguments) state.toolCalls[i].function.arguments += tc.function.arguments
+          }
+        }
       }
     }
   }
 
-  const message = { role: "assistant", content }
-  if (reasoning) message.reasoning_content = reasoning
-  const cleanTools = toolCalls.filter(Boolean)
-  if (cleanTools.length) message.tool_calls = cleanTools
+  if (validChunks === 0) return null
+
+  const sorted = [...choiceMap.values()].sort((a, b) => a.index - b.index)
+  const choices = (sorted.length ? sorted : [ensureChoice(0)]).map((c) => {
+    const message = { role: "assistant", content: c.content }
+    if (c.reasoning) message.reasoning_content = c.reasoning
+    const cleanTools = c.toolCalls.filter(Boolean)
+    if (cleanTools.length) message.tool_calls = cleanTools
+    return {
+      index: c.index,
+      message,
+      finish_reason: c.finish || "stop",
+    }
+  })
 
   return {
     id: id || "chatcmpl-joyclaw",
     object: "chat.completion",
     created: created || Math.floor(Date.now() / 1000),
     model: model || fallbackModel,
-    choices: [{ index: 0, message, finish_reason: finish || "stop" }],
+    choices,
     usage: usage || { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
   }
 }
 
 function isInsufficientPointsError(status, json, text = "") {
+  // Never misclassify a normal OpenAI chat completion payload containing words like "insufficient"
+  if (status === 200 && json && typeof json === "object" && Array.isArray(json.choices)) {
+    return false
+  }
+  const hasErrorEnvelope = Boolean(
+    json &&
+      typeof json === "object" &&
+      (json.error || (typeof json.code === "number" && json.code !== 0) || (typeof json.code === "string" && json.code !== "0" && json.code !== ""))
+  )
+  const isErrorStatus = typeof status === "number" && status >= 400
+  if (!isErrorStatus && !hasErrorEnvelope) return false
+
   const code = String(json?.error?.code ?? json?.code ?? "")
-  if (status === 403 && code === "1058") return true
-  const msg = String(json?.error?.message ?? json?.msg ?? text ?? "")
-  return /积分不足|余额不足|insufficient/i.test(msg)
+  if (code === "1058") return true
+  const msg = String(json?.error?.message ?? json?.msg ?? (!json ? text : ""))
+  if (status === 403) {
+    return /积分不足|余额不足|quota|insufficient/i.test(msg)
+  }
+  return /积分不足|余额不足|insufficient_quota|insufficient points|insufficient balance/i.test(msg)
 }
 
 export const _pure = {
