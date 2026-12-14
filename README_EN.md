@@ -9,6 +9,7 @@
 *Pure-HTTP Daily 10,000-Point Auto Check-In · Kimi-K2.5 / DeepSeek-V4 / JoyAI-1.3T · 3 Sign-In Methods · Real-Time Points Card · Multi-Account Failover*
 
 <p>
+  <a href="https://wool.softsky.site/?sort=new"><img src="https://img.shields.io/badge/SoftSky%20Free%20AI%20Radar-6172%2B%20Free%20APIs%20%26%20Cloud-ff6b00?style=flat-square&logo=cloudflare&logoColor=white" alt="SoftSky Global Free AI & Cloud Resource Radar" /></a>
   <a href="https://github.com/magpie-community/plugins/pull/1945"><img src="https://img.shields.io/badge/Magpie%20Store-Official%20Listed-ff4d4f?style=flat-square" alt="Magpie Community Store" /></a>
   <a href="https://www.npmjs.com/package/magpie-joyclaw-auth"><img src="https://img.shields.io/npm/dt/magpie-joyclaw-auth?style=flat-square&logo=npm&label=npm%20Downloads&color=cb3837" alt="npm Downloads" /></a>
   <a href="https://www.npmjs.com/package/magpie-joyclaw-auth"><img src="https://img.shields.io/npm/v/magpie-joyclaw-auth?style=flat-square&logo=npm&label=npm%20Version&color=007ec6" alt="npm Version" /></a>
@@ -27,6 +28,8 @@
 
 ---
 
+> 🔥 **Featured Companion Site**: [**SoftSky · Global Free AI & Cloud Resource Radar**](https://wool.softsky.site/?sort=new) — live-curated directory of **6,172+** verified free LLM APIs, no-card credits, free image/video generators, forever-free VPS/GPUs & domains, auto-updated and deduplicated every 10 minutes!
+>
 > **Officially listed in the [Magpie](https://github.com/yetone/magpie) Community Plugin Store** ([`magpie-community/plugins` #1945](https://github.com/magpie-community/plugins/pull/1945)) — search **`JoyClaw`** inside Magpie to install in one click. Also compatible with the OpenCode provider plugin ecosystem.
 
 ---
