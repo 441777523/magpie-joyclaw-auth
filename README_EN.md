@@ -28,8 +28,21 @@
 
 ---
 
-> 🔥 **Featured Companion Site**: [**SoftSky · Global Free AI & Cloud Resource Radar**](https://wool.softsky.site/?sort=new) — live-curated directory of **6,172+** verified free LLM APIs, no-card credits, free image/video generators, forever-free VPS/GPUs & domains, auto-updated and deduplicated every 10 minutes!
+> [!TIP]
+> ### 🔥 Featured Companion Site · Global Free AI & Cloud Resource Radar: [**https://wool.softsky.site/?sort=new**](https://wool.softsky.site/?sort=new)
+> Live-curated directory of **6,300+** verified free LLM APIs, no-card credits, free image/video generators, forever-free VPS/GPUs, residential IPs & domains — auto-updated and deduplicated every 10 minutes!
 >
+> 🎁 **Repo Bonus · 10 Free 1-Hour VIP Trial Codes (10 VIP unlocks each, first come first served)**
+> Visit [**wool.softsky.site**](https://wool.softsky.site/?sort=new) → Sign in → Redeem any code below (1 per account):
+>
+> | # | Code | # | Code |
+> | :-: | :--- | :-: | :--- |
+> | 1 | `TRY1H-37C39B-EB9833` | 6 | `TRY1H-7600B8-03A0D6` |
+> | 2 | `TRY1H-B7904F-69C4F7` | 7 | `TRY1H-15CAC6-9B7387` |
+> | 3 | `TRY1H-D21B1C-3F04E9` | 8 | `TRY1H-2398CC-EF6C8E` |
+> | 4 | `TRY1H-3B1344-653DF6` | 9 | `TRY1H-B1D3FA-1C833B` |
+> | 5 | `TRY1H-3C48E9-53B66C` | 10 | `TRY1H-C7D595-363C7C` |
+
 > **Officially listed in the [Magpie](https://github.com/yetone/magpie) Community Plugin Store** ([`magpie-community/plugins` #1945](https://github.com/magpie-community/plugins/pull/1945)) — search **`JoyClaw`** inside Magpie to install in one click. Also compatible with the OpenCode provider plugin ecosystem.
 
 ---
