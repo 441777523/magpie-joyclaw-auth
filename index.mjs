@@ -605,11 +605,27 @@ export const JoyClawAuthPlugin = async ({ client } = {}, options = {}) => {
                 }
               )
             }
-            const res = await joyclawFetch({ input, init, apiKey: current.apiKey, fetcher: fetchImpl })
+            const reqClone = input instanceof Request ? new Request(input, init) : null
+            const targetUrl =
+              typeof input === "string" ? input : input instanceof URL ? input.toString() : (reqClone?.url ?? "")
+            const reqMethod = (init?.method ?? reqClone?.method ?? "POST").toUpperCase()
+            const reqSignal = init?.signal ?? reqClone?.signal ?? undefined
+            let bufferedBody
+            const rawBody = reqClone ? reqClone.body : init?.body
+            if (rawBody != null) {
+              bufferedBody = typeof rawBody === "string" ? rawBody : await new Response(rawBody).text()
+            }
+            const replayInit = {
+              ...(init || {}),
+              method: reqMethod,
+              body: reqMethod === "GET" || reqMethod === "HEAD" ? undefined : bufferedBody,
+              signal: reqSignal,
+            }
+            const res = await joyclawFetch({ input: targetUrl, init: replayInit, apiKey: current.apiKey, fetcher: fetchImpl })
             if (res.status === 429 && current.ptKey) {
               const claimRes = await tryAutoClaimToday(current)
               if (claimRes?.outcome === "claimed") {
-                return joyclawFetch({ input, init, apiKey: current.apiKey, fetcher: fetchImpl })
+                return joyclawFetch({ input: targetUrl, init: replayInit, apiKey: current.apiKey, fetcher: fetchImpl })
               }
             }
             return res
